@@ -12,6 +12,7 @@ type Completion struct {
 	ResultJSON, Failure                      string
 	Interrupted, TimedOut, NeedsConfirmation bool
 	Cancelled                                bool
+	Effects                                  *EffectPlan
 }
 
 func (s *Store) PrepareRun(ctx context.Context, id string, epoch int64, sha, logPath string) error {
@@ -109,7 +110,11 @@ func (s *Store) FinishRun(ctx context.Context, id string, result Completion, req
 	if err := audit(ctx, tx, state, repo, target, id, revision, result.Failure, now); err != nil {
 		return err
 	}
-	if requestPoll {
+	if result.Effects != nil {
+		if err := createEffects(ctx, tx, *result.Effects, repo, target, revision, id, "result", now); err != nil {
+			return err
+		}
+	} else if requestPoll {
 		if err := wake(ctx, tx, repo); err != nil {
 			return err
 		}

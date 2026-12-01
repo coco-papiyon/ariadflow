@@ -26,12 +26,12 @@ func main() {
 func command(ctx context.Context, args []string, output, diagnostics io.Writer) (result error) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "queue", "enqueue", "rerun", "cancel", "stop", "resolve":
+		case "queue", "enqueue", "rerun", "cancel", "stop", "resolve", "approve", "effects", "retry-effects", "resolve-effects":
 			return controlCommand(ctx, args, output, diagnostics)
 		}
 	}
 	if len(args) == 0 || (args[0] != "check-config" && args[0] != "run") {
-		return errors.New("usage: ariadflow check-config|run|queue|enqueue|rerun|cancel|stop|resolve [-config poller.yaml]")
+		return errors.New("usage: ariadflow check-config|run|queue|enqueue|rerun|cancel|stop|resolve|approve|effects|retry-effects|resolve-effects [-config poller.yaml]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
@@ -81,6 +81,8 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 		return err
 	}
 	defer dispatch.Close()
+	effects := session.StartEffects(ctx)
+	defer effects.Close()
 	step := func() {
 		if wakeups, err := session.PollWakeups(ctx); err != nil {
 			fmt.Fprintf(diagnostics, "poll wakeup: %v\n", err)
@@ -93,6 +95,9 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 		if err := dispatch.Step(session.Current()); err != nil {
 			fmt.Fprintf(diagnostics, "queue: %v\n", err)
 		}
+		if err := effects.Step(); err != nil {
+			fmt.Fprintf(diagnostics, "effects: %v\n", err)
+		}
 	}
 	step()
 	ticker := time.NewTicker(time.Second)
@@ -101,6 +106,12 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 		select {
 		case <-ctx.Done():
 			return nil
+		case effectErr := <-effects.Results():
+			effects.Finish(effectErr)
+			if effectErr != nil {
+				fmt.Fprintf(diagnostics, "effects: %v\n", effectErr)
+			}
+			step()
 		case execution := <-dispatch.Results():
 			dispatch.Finish(execution)
 			if execution.Err != nil {

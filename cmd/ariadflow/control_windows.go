@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/coco-papiyon/ariadflow/internal/config"
 	"github.com/coco-papiyon/ariadflow/internal/github"
+	"github.com/coco-papiyon/ariadflow/internal/poller"
 	"github.com/coco-papiyon/ariadflow/internal/store"
 )
 
@@ -25,10 +27,15 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 	recovery := flags.String("recovery-data-dir", "", "explicit existing data directory for queue control")
 	var id, repo, kind, workflow, requestID string
 	var number int
-	if args[0] != "enqueue" {
+	operation := args[0]
+	if operation != "enqueue" && operation != "approve" {
 		flags.StringVar(&id, "id", "", "request or run ID")
 	}
 	switch args[0] {
+	case "approve":
+		flags.StringVar(&repo, "repo", "", "repository ID")
+		flags.IntVar(&number, "number", 0, "Issue number")
+		flags.StringVar(&requestID, "request-id", "", "optional retry-safe approval ID")
 	case "enqueue":
 		flags.StringVar(&repo, "repo", "", "repository ID")
 		flags.StringVar(&kind, "kind", "issue", "issue or pull_request")
@@ -44,7 +51,7 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 		}
 		return err
 	}
-	if flags.NArg() != 0 || (id == "" && args[0] != "queue" && args[0] != "enqueue") {
+	if flags.NArg() != 0 || (id == "" && operation != "queue" && operation != "enqueue" && operation != "approve" && operation != "effects") {
 		return errors.New("supply the request or run ID with -id")
 	}
 	if requestID != "" && !requestIDPattern.MatchString(requestID) {
@@ -53,6 +60,9 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 	if args[0] == "enqueue" && (repo == "" || workflow == "" || number <= 0 ||
 		(kind != config.Issue && kind != config.PullRequest)) {
 		return errors.New("enqueue requires -repo, -workflow, -number and a valid -kind")
+	}
+	if operation == "approve" && (repo == "" || number <= 0) {
+		return errors.New("approve requires -repo and -number")
 	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
@@ -81,6 +91,21 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 		return err
 	}
 	switch args[0] {
+	case "approve":
+		return approve(ctx, db, snapshot, repo, number, requestID, output)
+	case "effects":
+		batches, err := db.Effects(ctx, id)
+		if err != nil {
+			return err
+		}
+		if id != "" && len(batches) == 0 {
+			return errors.New("no effect with this batch or run ID")
+		}
+		encoder := json.NewEncoder(output)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(batches)
+	case "retry-effects", "resolve-effects":
+		return db.RetryEffects(ctx, id, operation == "resolve-effects")
 	case "queue":
 		entries, err := db.QueueEntries(ctx, id)
 		if err != nil {
@@ -113,6 +138,38 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 	default:
 		return enqueue(ctx, db, snapshot, repo, kind, number, workflow, requestID, "", output)
 	}
+}
+
+func approve(ctx context.Context, db *store.Store, snapshot *config.Snapshot, repoID string, number int, requestID string, output io.Writer) error {
+	for _, repo := range snapshot.Config.Repositories {
+		if repo.ID != repoID {
+			continue
+		}
+		if repo.DesignApproval == nil {
+			return errors.New("design_approval is not configured for this repository")
+		}
+		if p := repo.DesignApproval.AuthProfile; p != "" {
+			repo.AuthProfile = p
+		}
+		target, _, err := github.New().Lookup(ctx, repo, config.Issue, number, nil)
+		if err != nil {
+			return err
+		}
+		if target.State != "open" {
+			return errors.New("the Issue is closed")
+		}
+		if requestID == "" {
+			requestID = rand.Text()
+		}
+		plan := store.EffectPlan{ID: "approval-" + requestID, GitHub: repo.GitHub, Profile: repo.AuthProfile,
+			Specs: poller.EffectSteps(target.ID, config.Issue, repo.DesignApproval.Changes)}
+		if err := db.SaveApproval(ctx, plan, repo.ID, target.ID, snapshot.Revision); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(output, plan.ID)
+		return err
+	}
+	return errors.New("repository is not registered")
 }
 
 func enqueue(ctx context.Context, db *store.Store, snapshot *config.Snapshot, repoID, kind string, number int,

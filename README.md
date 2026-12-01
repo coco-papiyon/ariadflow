@@ -39,9 +39,29 @@ go build -o ariadflow.exe ./cmd/ariadflow
 
 PR の実行では、GitHub のクローズ参照から同じリポジトリ内の Issue を1件だけ確認できれば、その Issue と排他する。対応が不明なときは、リポジトリ設定の `pull_request_issues` に PR 番号と Issue 番号を書いて明示する。単独 PR と確認した場合は値を `0` にする。例として `pull_request_issues: {42: 123, 43: 0}` は、PR 42 を Issue 123 と排他し、PR 43 を単独として扱う。
 
-実行ごとに固定した SHA の worktree、`context.json`、`workflow.log` を `data_dir/runs/<実行ID>/` に置く。同じ対象や対応 Issue は直列化し、全体の並列実行数は `parallel_runs`、制限時間は `run_timeout`（既定60分）で設定する。ログは10 MiBまで保存し、終了済みの古いログを30日で削除する。作業用 worktree は成果物を確認できるよう残す。結果アクションによるラベル・Status の反映は工程5で実装する。
+実行ごとに固定した SHA の worktree、`context.json`、`workflow.log` を `data_dir/runs/<実行ID>/` に置く。同じ対象や対応 Issue は直列化し、全体の並列実行数は `parallel_runs`、制限時間は `run_timeout`（既定60分）で設定する。ログは10 MiBまで保存し、終了済みの古いログを30日で削除する。作業用 worktree は成果物を確認できるよう残す。
 
 結果を組み立てるスクリプトの出力は UTF-8 にする。PowerShell のスクリプトでは `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)` を設定する。
+
+## 標準ワークフロー
+
+登録対象リポジトリの信頼済みブランチに [標準 Conductor 定義](examples/standard/.conductor) を取り込み、[設定例](examples/standard/poller.yaml) を Poller の YAML に反映する。設計着手判定、設計、開発、PRレビュー、レビュー指摘修正、競合解消が登録される。GitHub Project と Status の値は Poller の YAML と対象リポジトリの `.conductor/standard.json` で揃える。
+
+`.conductor/standard.json` の `base_branch`、`max_attempts`、`verify` は対象リポジトリに合わせて設定する。`verify` は `{"program":"go","args":["test","./..."]}` のような信頼済みコマンドの配列で、空の場合も Git の差分検査と独立レビューを実行する。実行環境には Git、GitHub CLI、PowerShell 7 と Codex CLI が必要。Git と `gh` のワークフロー用アカウントには対象操作の権限を与え、`codex_profile` は既存の Codex プロファイル名を指定するか省略する。
+
+設計は `ariadflow/design-<Issue番号>` に公開し、Issue に設計コミットのリンクを記録する。開発は `ariadflow/issue-<Issue番号>` を使い、同じブランチの PR があれば再利用する。PRレビューは HEAD とベースに対応する記録を再利用し、CI と GitHub のマージ判定を確認する。修正の push は同じリポジトリに属する PR の HEAD ブランチを対象とする。
+
+## 設計承認と結果反映
+
+設計を確認した Issue の承認を、稼働中の Poller に登録する。結果アクションは `outcome` と `code` の一致で選ばれ、承認と同じ更新処理を使う。Project を更新する認証には書き込み権限が必要。承認で別の認証を使う場合は `design_approval.auth_profile` を指定する。 [GitHub Projects の認証](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects#authentication)
+
+```powershell
+.\ariadflow.exe approve -config poller.yaml -repo example -number 123 -request-id design-123
+.\ariadflow.exe effects -config poller.yaml -id approval-design-123
+.\ariadflow.exe retry-effects -config poller.yaml -id approval-design-123
+```
+
+`effects` はバッチ ID または実行 ID で更新状況を表示する。`retry-effects` は失敗した変更だけを再試行する。外部編集を検知した場合は確認待ちを表示する。GitHub 上の現在値を維持すると運用者が判断したら、`resolve-effects -id <バッチID>` で確認を記録する。設定した更新がすべて確定した時点でポーリングを前倒しし、取得した状態で後続ルールを評価する。
 
 ## 設定の再読込と復旧
 

@@ -39,7 +39,7 @@ type Repository struct {
 	AuthProfile       string              `yaml:"auth_profile"`
 	Enabled           bool                `yaml:"enabled"`
 	TrustedRef        string              `yaml:"trusted_ref"`
-	DesignApproval    *Changes            `yaml:"design_approval"`
+	DesignApproval    *Approval           `yaml:"design_approval"`
 	Workflows         map[string]Workflow `yaml:"workflows"`
 	Rules             []Rule              `yaml:"rules"`
 	PullRequestIssues map[int]int         `yaml:"pull_request_issues"`
@@ -64,6 +64,11 @@ type Changes struct {
 	AddLabels     []string      `yaml:"add_labels"`
 	RemoveLabels  []string      `yaml:"remove_labels"`
 	ProjectStatus *StatusChange `yaml:"project_status"`
+}
+
+type Approval struct {
+	AuthProfile string `yaml:"auth_profile"`
+	Changes     `yaml:",inline"`
 }
 
 type StatusChange struct {

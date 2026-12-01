@@ -41,7 +41,10 @@ repositories:
     auth_profile: default
     trusted_ref: refs/heads/main
     workflows:
-      work: {path: workflow.yaml}
+      work:
+        path: workflow.yaml
+        on_result:
+          - {outcome: completed, code: ok, add_labels: [finished]}
     rules:
       - id: was-open
         enabled: true
@@ -125,5 +128,10 @@ repositories:
 	entries, err = session.store.QueueEntries(ctx, manual.RunID)
 	if err != nil || len(entries) != 1 || entries[0].RunState != "finished" || entries[0].Result == "" || entries[0].LogPath != "fixture.log" {
 		t.Fatalf("run did not record result and metadata: %+v %v", entries, err)
+	}
+	batches, err := session.store.Effects(ctx, manual.RunID)
+	if err != nil || len(batches) != 1 || batches[0].State != "pending" ||
+		len(batches[0].Steps) != 1 || batches[0].Steps[0].Spec.Label != "finished" {
+		t.Fatalf("completion and planned effect were not stored together: %+v %v", batches, err)
 	}
 }

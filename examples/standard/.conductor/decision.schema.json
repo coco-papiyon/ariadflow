@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "ok": {"type": "boolean"},
+    "message": {"type": "string"}
+  },
+  "required": ["ok", "message"],
+  "additionalProperties": false
+}

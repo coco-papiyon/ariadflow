@@ -72,6 +72,7 @@ func (s *Store) Pending(ctx context.Context, revision string) ([]Request, error)
 		FROM launch_requests q JOIN active_config a ON a.singleton=1 AND a.revision=?
 		LEFT JOIN snapshots s ON s.repository_id=q.repository_id AND s.node_id=q.target_node_id
 		WHERE q.state='queued' AND (q.retry_at IS NULL OR q.retry_at <= ?)
+		  AND NOT EXISTS (SELECT 1 FROM held_effect_targets h WHERE h.repository_id=q.repository_id AND h.target_node_id=q.target_node_id)
 		  AND NOT EXISTS (
 		    SELECT 1 FROM runs r WHERE r.repository_id=q.repository_id AND r.target_node_id=q.target_node_id
 		      AND (r.state='running' OR r.needs_confirmation=1)
@@ -115,8 +116,9 @@ func (s *Store) Claim(ctx context.Context, q Request, revision, lockTarget strin
 	}
 	var locked int
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workflow_locks WHERE repository_id=? AND target_node_id=?)
-		OR EXISTS(SELECT 1 FROM runs WHERE repository_id=? AND target_node_id=? AND (state='running' OR needs_confirmation=1))`,
-		q.Repository, lockTarget, q.Repository, q.TargetID).Scan(&locked); err != nil {
+		OR EXISTS(SELECT 1 FROM runs WHERE repository_id=? AND target_node_id=? AND (state='running' OR needs_confirmation=1))
+		OR EXISTS(SELECT 1 FROM held_effect_targets WHERE repository_id=? AND target_node_id IN (?,?))`,
+		q.Repository, lockTarget, q.Repository, q.TargetID, q.Repository, q.TargetID, lockTarget).Scan(&locked); err != nil {
 		return "", err
 	}
 	if locked != 0 {

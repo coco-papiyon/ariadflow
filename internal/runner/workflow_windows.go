@@ -275,8 +275,8 @@ func classify(output processResult, runErr error) Result {
 	case len(bytes.TrimSpace(output.stdout)) == 0:
 		result.Failure = "missing workflow result"
 	default:
-		var body WorkflowResult
-		if output.truncated || !utf8.Valid(output.stdout) || json.Unmarshal(output.stdout, &body) != nil ||
+		body, decodeErr := decodeWorkflowResult(output.stdout)
+		if output.truncated || !utf8.Valid(output.stdout) || decodeErr != nil ||
 			body.Version != 1 || !resultCode.MatchString(body.Code) || body.Message == nil {
 			result.Failure = "invalid workflow result"
 		} else {
@@ -292,6 +292,32 @@ func classify(output processResult, runErr error) Result {
 	}
 	result.NeedsConfirmation = output.started && result.ResultJSON == ""
 	return result
+}
+
+func decodeWorkflowResult(data []byte) (WorkflowResult, error) {
+	// Conductor v0.1.47 renders templates as text for composite values.
+	// Accept a JSON array or a JSON-encoded array and persist one representation.
+	var wire struct {
+		WorkflowResult
+		IssueIDs json.RawMessage `json:"issue_node_ids"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return WorkflowResult{}, err
+	}
+	if len(wire.IssueIDs) > 0 {
+		body := []byte(wire.IssueIDs)
+		if body[0] == '"' {
+			var encoded string
+			if err := json.Unmarshal(body, &encoded); err != nil {
+				return WorkflowResult{}, err
+			}
+			body = []byte(encoded)
+		}
+		if err := json.Unmarshal(body, &wire.WorkflowResult.IssueNodeIDs); err != nil {
+			return WorkflowResult{}, err
+		}
+	}
+	return wire.WorkflowResult, nil
 }
 
 func PruneLogs(dataDir string, now time.Time, keep map[string]bool) {

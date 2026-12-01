@@ -2,7 +2,6 @@ package poller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -190,10 +189,11 @@ func (d *Dispatcher) execute(ctx context.Context, snapshot *config.Snapshot, q s
 		}
 		result = runner.Result{Failure: "stopped before launch", Interrupted: true}
 	}
-	requestPoll := result.ResultJSON != "" && !hasResultAction(workflow, result.ResultJSON)
+	effects := resultEffects(repo, workflow, q, rule, id, result.ResultJSON)
+	requestPoll := result.ResultJSON != "" && effects == nil
 	event.Err = d.store.FinishRun(finishCtx, id, store.Completion{
 		ExitCode: result.ExitCode, ResultJSON: result.ResultJSON, Failure: result.Failure, Interrupted: result.Interrupted,
-		TimedOut: result.TimedOut, NeedsConfirmation: result.NeedsConfirmation, Cancelled: cancelled,
+		TimedOut: result.TimedOut, NeedsConfirmation: result.NeedsConfirmation, Cancelled: cancelled, Effects: effects,
 	}, requestPoll)
 	return event
 }
@@ -270,19 +270,6 @@ func preflightFailure(ctx context.Context, reason string) runner.Result {
 		return runner.Result{Failure: fmt.Sprintf("preflight: %v", err), Interrupted: true, TimedOut: errors.Is(err, context.DeadlineExceeded)}
 	}
 	return runner.Result{Failure: reason}
-}
-
-func hasResultAction(w config.Workflow, result string) bool {
-	var body runner.WorkflowResult
-	if json.Unmarshal([]byte(result), &body) != nil {
-		return false
-	}
-	for _, action := range w.OnResult {
-		if action.Outcome == body.Outcome && action.Code == body.Code {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Session) PollWakeups(ctx context.Context) ([]string, error) {

@@ -1,0 +1,27 @@
+workflow:
+  name: pr-review
+  entry_point: run
+  limits:
+    timeout_seconds: 3600
+  input:
+    context_path:
+      type: string
+      required: true
+  mcp:
+    expose: false
+
+agents:
+  - name: run
+    type: script
+    command: pwsh.exe
+    timeout: 3600
+    args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', './.conductor/scripts/standard.ps1', 'pr_review', '{{ workflow.input.context_path }}']
+    routes:
+      - to: $end
+
+output:
+  version: '{{ run.output.version }}'
+  outcome: '{{ run.output.outcome }}'
+  code: '{{ run.output.code }}'
+  message: '{{ run.output.message }}'
+  issue_node_ids: '{{ run.output.issue_node_ids | default([]) | tojson }}'

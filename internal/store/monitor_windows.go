@@ -162,9 +162,13 @@ func (s *Store) CommitPoll(ctx context.Context, repo config.Repository, revision
 		}
 	}
 	count := 0
+	held, err := effectHolds(ctx, tx, repo.ID)
+	if err != nil {
+		return 0, err
+	}
 	for _, rule := range repo.Rules {
 		if rule.Enabled {
-			queued, err := commitRule(ctx, tx, repo.ID, revision, rule, batch, targets, observed)
+			queued, err := commitRule(ctx, tx, repo.ID, revision, rule, batch, targets, held, observed)
 			if err != nil {
 				return 0, err
 			}
@@ -213,7 +217,7 @@ type ruleMatch struct {
 }
 
 func commitRule(ctx context.Context, tx *sql.Tx, repo, revision string, rule config.Rule,
-	batch monitor.Batch, targets []string, observed time.Time) (int, error) {
+	batch monitor.Batch, targets []string, held map[string]bool, observed time.Time) (int, error) {
 	var generation int
 	var baseline string
 	if err := tx.QueryRowContext(ctx, `
@@ -233,7 +237,7 @@ func commitRule(ctx context.Context, tx *sql.Tx, repo, revision string, rule con
 	count := 0
 	for _, id := range targets {
 		target := batch.Targets[id]
-		if target.Kind != rule.Target {
+		if target.Kind != rule.Target || held[id] {
 			continue
 		}
 		old := previous[id]

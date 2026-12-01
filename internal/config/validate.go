@@ -102,6 +102,9 @@ func (repo *Repository) validate(base string) error {
 		if err := repo.DesignApproval.validate(); err != nil {
 			return fmt.Errorf("design_approval: %w", err)
 		}
+		if profile := repo.DesignApproval.AuthProfile; profile != "" && !idPattern.MatchString(profile) {
+			return errors.New("design_approval.auth_profile must name an authentication profile")
+		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(repo.Workflows)) {
 		if !idPattern.MatchString(id) {

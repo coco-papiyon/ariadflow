@@ -27,7 +27,10 @@ var monitorSchema string
 //go:embed migrations/003_runner.sql
 var runnerSchema string
 
-var migrations = []string{initialSchema, monitorSchema, runnerSchema}
+//go:embed migrations/004_effects.sql
+var effectsSchema string
+
+var migrations = []string{initialSchema, monitorSchema, runnerSchema, effectsSchema}
 
 const applicationID = 0x41524941 // ARIA
 

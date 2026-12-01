@@ -1,0 +1,211 @@
+version: 1
+poll_interval: 5m
+parallel_runs: 1
+run_timeout: 60m
+repositories:
+  - id: example
+    github: example-owner/example-repo
+    checkout: ./example-checkout
+    auth_profile: default
+    enabled: false
+    trusted_ref: refs/remotes/origin/main
+    design_approval:
+      project_status:
+        owner: example-owner
+        number: 3
+        field: Status
+        expected_value: Design Review
+        value: Design Approved
+    workflows:
+      check_prerequisites:
+        path: .conductor/workflows/check-prerequisites.yaml
+        on_result:
+          - outcome: completed
+            code: prerequisites_satisfied
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Design Ready
+          - outcome: completed
+            code: dependent_prerequisites_satisfied
+            target_scope: dependent_issues
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              expected_value: Prerequisite Check
+              value: Design Ready
+      design:
+        path: .conductor/workflows/design.yaml
+        codex_profile: codex-development
+        on_result:
+          - outcome: waiting
+            code: design_review_requested
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Design Review
+      develop:
+        path: .conductor/workflows/develop.yaml
+        codex_profile: codex-development
+        on_result:
+          - outcome: completed
+            code: pr_created
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: PR Created
+          - outcome: blocked
+            code: verification_blocked
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Blocked
+      pr_review:
+        path: .conductor/workflows/pr-review.yaml
+        codex_profile: codex-review
+        on_result:
+          - outcome: completed
+            code: changes_requested
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Changes Requested
+          - outcome: completed
+            code: merge_ready
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Merge Ready
+          - outcome: completed
+            code: merged
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Merged
+      pr_review_fix:
+        path: .conductor/workflows/pr-review-fix.yaml
+        codex_profile: codex-development
+        on_result:
+          - outcome: completed
+            code: fix_completed
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Fix Completed
+          - outcome: blocked
+            code: verification_blocked
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Blocked
+          - outcome: blocked
+            code: fork_not_configured
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Blocked
+      pr_conflict_fix:
+        path: .conductor/workflows/pr-conflict-fix.yaml
+        codex_profile: codex-development
+        on_result:
+          - outcome: completed
+            code: conflict_resolved
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Conflict Resolved
+          - outcome: blocked
+            code: verification_blocked
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Blocked
+          - outcome: blocked
+            code: fork_not_configured
+            project_status:
+              owner: example-owner
+              number: 3
+              field: Status
+              value: Blocked
+    rules:
+      - id: issue-check-prerequisites
+        enabled: true
+        target: issue
+        trigger: on_match
+        workflow: check_prerequisites
+        when:
+          all:
+            - state: open
+            - project_status: {owner: example-owner, number: 3, field: Status, value: Prerequisite Check}
+      - id: issue-prerequisite-done
+        enabled: true
+        target: issue
+        trigger: on_match
+        workflow: check_prerequisites
+        when:
+          project_status: {owner: example-owner, number: 3, field: Status, value: Done}
+      - id: issue-design
+        enabled: true
+        target: issue
+        trigger: on_match
+        workflow: design
+        when:
+          all:
+            - state: open
+            - project_status: {owner: example-owner, number: 3, field: Status, value: Design Ready}
+      - id: issue-develop
+        enabled: true
+        target: issue
+        trigger: on_match
+        workflow: develop
+        when:
+          all:
+            - state: open
+            - project_status: {owner: example-owner, number: 3, field: Status, value: Design Approved}
+      - id: pr-review-created
+        enabled: true
+        target: pull_request
+        trigger: on_create
+        workflow: pr_review
+        when:
+          state: open
+      - id: pr-review-requested
+        enabled: true
+        target: pull_request
+        trigger: on_match
+        workflow: pr_review
+        when:
+          all:
+            - state: open
+            - project_status: {owner: example-owner, number: 3, field: Status, value: PR Review}
+      - id: pr-review-fix
+        enabled: true
+        target: pull_request
+        trigger: on_match
+        workflow: pr_review_fix
+        when:
+          all:
+            - state: open
+            - project_status: {owner: example-owner, number: 3, field: Status, value: Changes Requested}
+      - id: pr-conflict-detected
+        enabled: true
+        target: pull_request
+        trigger: on_match
+        workflow: pr_conflict_fix
+        when:
+          all:
+            - state: open
+            - has_conflicts: true

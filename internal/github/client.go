@@ -1,4 +1,4 @@
-// Package github gathers read-only snapshots from GitHub.com.
+// Package github reads and updates registered targets on GitHub.com.
 package github
 
 import (
@@ -67,17 +67,24 @@ type connection struct {
 }
 
 func (c connection) request(ctx context.Context, endpoint *url.URL, payload any, out any) (http.Header, error) {
+	method := http.MethodGet
+	if payload != nil {
+		method = http.MethodPost
+	}
+	return c.send(ctx, method, endpoint, payload, out)
+}
+
+func (c connection) send(ctx context.Context, method string, endpoint *url.URL, payload any, out any) (http.Header, error) {
 	if endpoint.Scheme != c.source.base.Scheme || endpoint.Host != c.source.base.Host || endpoint.User != nil {
 		return nil, errors.New("GitHub pagination points outside the API host")
 	}
-	method := http.MethodGet
 	var body io.Reader
 	if payload != nil {
 		data, err := json.Marshal(payload)
 		if err != nil {
 			return nil, err
 		}
-		method, body = http.MethodPost, bytes.NewReader(data)
+		body = bytes.NewReader(data)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint.String(), body)
 	if err != nil {
@@ -94,7 +101,7 @@ func (c connection) request(ctx context.Context, endpoint *url.URL, payload any,
 		return nil, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != http.StatusOK && !(response.StatusCode == http.StatusNoContent && out == nil) {
 		failure := &APIError{Status: response.StatusCode}
 		now := time.Now()
 		if n, err := strconv.ParseUint(response.Header.Get("Retry-After"), 10, 32); err == nil && n > 0 {
@@ -110,6 +117,9 @@ func (c connection) request(ctx context.Context, endpoint *url.URL, payload any,
 			}
 		}
 		return nil, failure
+	}
+	if out == nil {
+		return response.Header, nil
 	}
 	decoder := json.NewDecoder(response.Body)
 	if err := decoder.Decode(out); err != nil {

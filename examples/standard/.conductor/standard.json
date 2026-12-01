@@ -1,0 +1,12 @@
+{
+  "base_branch": "main",
+  "max_attempts": 2,
+  "verify": [],
+  "project": {
+    "owner": "example-owner",
+    "number": 3,
+    "field": "Status",
+    "done": "Done",
+    "waiting": "Prerequisite Check"
+  }
+}
