@@ -7,7 +7,7 @@ repositories:
   - id: example
     github: example-owner/example-repo
     checkout: ./example-checkout
-    auth_profile: example-gh
+    auth_profile: default
     enabled: false
     trusted_ref: refs/remotes/origin/main
     design_approval:

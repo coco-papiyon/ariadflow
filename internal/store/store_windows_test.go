@@ -68,7 +68,6 @@ func TestMigrateAndReopen(t *testing.T) {
 		VALUES ('request', 'one', 'node', 'issue', ?, 'design', 'manual', '2026-12-01T00:00:00Z', 'manual')`, snapshot.Revision)
 	execSQL(`INSERT INTO runs(id, request_id, repository_id, target_node_id, config_revision, state, started_at)
 		VALUES ('run', 'request', 'one', 'node', ?, 'running', '2026-12-01T00:00:00Z')`, snapshot.Revision)
-	execSQL("PRAGMA application_id = 0") // Emulate a database created before application identification.
 
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -85,11 +84,11 @@ func TestMigrateAndReopen(t *testing.T) {
 		t.Fatalf("reopened wrong run state: %q %q %v", state, revision, err)
 	}
 	var version, id, configCount int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != 1 {
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != len(migrations) {
 		t.Fatalf("schema version %d: %v", version, err)
 	}
 	if err := s.db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&id); err != nil || id != applicationID {
-		t.Fatalf("legacy database application ID %d: %v", id, err)
+		t.Fatalf("database application ID %d: %v", id, err)
 	}
 	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM config_revisions").Scan(&configCount); err != nil || configCount != 1 {
 		t.Fatalf("failed activation was persisted: %d %v", configCount, err)

@@ -68,12 +68,27 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 		return nil
 	}
 
+	monitor := session.StartMonitor(ctx)
+	defer monitor.Close()
+	monitor.Step(session.Current(), time.Now())
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case observation := <-monitor.Results():
+			if monitor.Finish(observation) {
+				if observation.Err != nil {
+					fmt.Fprintf(diagnostics, "poll %s: %v\n", observation.Repository, observation.Err)
+				} else {
+					fmt.Fprintf(output, "poll %s: %d targets, %d queued\n", observation.Repository, observation.Targets, observation.Queued)
+					for _, warning := range observation.Warnings {
+						fmt.Fprintf(diagnostics, "poll %s: %s\n", observation.Repository, warning)
+					}
+				}
+			}
+			monitor.Step(session.Current(), time.Now())
 		case <-ticker.C:
 			changed, err := session.Reload(ctx)
 			if err != nil {
@@ -81,12 +96,14 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 					lastError = err.Error()
 					fmt.Fprintln(diagnostics, "keeping current configuration:", lastError)
 				}
+				monitor.Step(session.Current(), time.Now())
 				continue
 			}
 			if changed || lastError != "" {
 				report(output, diagnostics, session.Current())
 			}
 			lastError = ""
+			monitor.Step(session.Current(), time.Now())
 		}
 	}
 }

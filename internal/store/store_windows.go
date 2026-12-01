@@ -21,7 +21,10 @@ import (
 //go:embed migrations/001_initial.sql
 var initialSchema string
 
-var migrations = []string{initialSchema}
+//go:embed migrations/002_monitor.sql
+var monitorSchema string
+
+var migrations = []string{initialSchema, monitorSchema}
 
 const applicationID = 0x41524941 // ARIA
 
@@ -173,8 +176,13 @@ func (s *Store) Activate(ctx context.Context, path string, snapshot *config.Snap
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO active_config(singleton, source_path, revision) VALUES (1, ?, ?)
-		ON CONFLICT(singleton) DO UPDATE SET source_path = excluded.source_path, revision = excluded.revision`,
+		ON CONFLICT(singleton) DO UPDATE SET
+		    epoch = epoch + (source_path <> excluded.source_path OR revision <> excluded.revision),
+		    source_path = excluded.source_path, revision = excluded.revision`,
 		path, snapshot.Revision); err != nil {
+		return err
+	}
+	if err := syncRules(ctx, tx, snapshot, time.Now()); err != nil {
 		return err
 	}
 	return tx.Commit()

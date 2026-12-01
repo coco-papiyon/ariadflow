@@ -57,6 +57,9 @@ func Open(ctx context.Context, filename, recoveryDir string) (*Session, error) {
 		if err == nil && !sameDirectory(directory, snapshot.Config.DataDir) {
 			err = errors.New("recovery database directory does not match the saved configuration")
 		}
+		if err == nil {
+			err = s.Activate(ctx, path, snapshot)
+		}
 		if err != nil {
 			return nil, errors.Join(loadErr, err, s.Close())
 		}
