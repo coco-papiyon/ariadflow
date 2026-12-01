@@ -1,0 +1,27 @@
+version: 1
+poll_interval: 5m
+parallel_runs: 1
+data_dir: ./data
+dashboard_addr: 127.0.0.1:8080
+repositories:
+  - id: example
+    github: example-owner/example-repo
+    checkout: ./example-checkout
+    auth_profile: example-gh
+    enabled: false
+    trusted_ref: refs/remotes/origin/main
+    design_approval:
+      add_labels: [design-approved]
+    workflows:
+      develop:
+        path: .conductor/workflows/develop.yaml
+    rules:
+      - id: develop-after-approval
+        enabled: true
+        target: issue
+        when:
+          all:
+            - state: open
+            - label: design-approved
+        trigger: on_match
+        workflow: develop

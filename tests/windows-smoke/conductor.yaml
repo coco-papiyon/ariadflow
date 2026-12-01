@@ -1,0 +1,43 @@
+workflow:
+  name: ariadflow-contract-smoke
+  entry_point: probe
+  mcp:
+    expose: false
+  input:
+    context_path:
+      type: string
+      required: true
+    python_path:
+      type: string
+      required: true
+    script_path:
+      type: string
+      required: true
+  limits:
+    max_iterations: 6
+    timeout_seconds: 45
+
+agents:
+  - name: probe
+    type: script
+    command: '{{ workflow.input.python_path }}'
+    args: ['{{ workflow.input.script_path }}', probe, '{{ workflow.input.context_path }}']
+    timeout: 35
+    routes:
+      - to: probe
+        when: 'exit_code == 11'
+      - to: $end
+        when: 'exit_code == 0'
+      - to: failure
+  - name: failure
+    type: script
+    command: '{{ workflow.input.python_path }}'
+    args: ['{{ workflow.input.script_path }}', failure, '{{ workflow.input.context_path }}']
+    routes:
+      - to: $end
+
+output:
+  version: '{{ probe.output.version }}'
+  outcome: '{{ (failure.output if failure is defined else probe.output).outcome }}'
+  code: '{{ (failure.output if failure is defined else probe.output).code }}'
+  message: '{{ (failure.output if failure is defined else probe.output).message }}'
