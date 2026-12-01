@@ -26,21 +26,23 @@ type Config struct {
 	Version       int           `yaml:"version"`
 	PollInterval  time.Duration `yaml:"poll_interval"`
 	ParallelRuns  int           `yaml:"parallel_runs"`
+	RunTimeout    time.Duration `yaml:"run_timeout"`
 	DataDir       string        `yaml:"data_dir"`
 	DashboardAddr string        `yaml:"dashboard_addr"`
 	Repositories  []Repository  `yaml:"repositories"`
 }
 
 type Repository struct {
-	ID             string              `yaml:"id"`
-	GitHub         string              `yaml:"github"`
-	Checkout       string              `yaml:"checkout"`
-	AuthProfile    string              `yaml:"auth_profile"`
-	Enabled        bool                `yaml:"enabled"`
-	TrustedRef     string              `yaml:"trusted_ref"`
-	DesignApproval *Changes            `yaml:"design_approval"`
-	Workflows      map[string]Workflow `yaml:"workflows"`
-	Rules          []Rule              `yaml:"rules"`
+	ID                string              `yaml:"id"`
+	GitHub            string              `yaml:"github"`
+	Checkout          string              `yaml:"checkout"`
+	AuthProfile       string              `yaml:"auth_profile"`
+	Enabled           bool                `yaml:"enabled"`
+	TrustedRef        string              `yaml:"trusted_ref"`
+	DesignApproval    *Changes            `yaml:"design_approval"`
+	Workflows         map[string]Workflow `yaml:"workflows"`
+	Rules             []Rule              `yaml:"rules"`
+	PullRequestIssues map[int]int         `yaml:"pull_request_issues"`
 }
 
 type Workflow struct {
@@ -120,6 +122,7 @@ func Parse(filename, data string) (*Snapshot, error) {
 	cfg := Config{
 		PollInterval:  5 * time.Minute,
 		ParallelRuns:  1,
+		RunTimeout:    60 * time.Minute,
 		DataDir:       "data",
 		DashboardAddr: "127.0.0.1:8080",
 	}

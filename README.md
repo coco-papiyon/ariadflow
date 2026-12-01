@@ -1,6 +1,6 @@
 # ariadflow
 
-Windows 上で GitHub の Issue・PR を監視し、Conductor を起動する Poller。現在の CLI は、GitHub から読み取った状態をルールに照らし、該当する起動要求を SQLite に保存する。起動要求から Conductor を実行する処理は工程4で追加する。 [実装計画](docs/design/conductor-poller-implementation-plan.md)
+Windows 上で GitHub の Issue・PR を監視し、Conductor を起動する Poller。GitHub から読み取った状態をルールに照らし、該当する起動要求を SQLite に保存して実行する。 [実装計画](docs/design/conductor-poller-implementation-plan.md)
 
 ## 設定と起動
 
@@ -22,6 +22,26 @@ go build -o ariadflow.exe ./cmd/ariadflow
 初回取得と1時間ごとの全件照合の間は、直前の取得開始時刻から2分さかのぼって差分を確認する。Project Status と open PR のコンフリクトは更新時刻と独立に照会する。起動条件の判定に必要な値が不明なら、判定を保留する。途中のページが失敗した場合は、そのリポジトリのスナップショット、カーソル、一致状態を維持する。取得の再試行間隔はリポジトリごとに1分から最大30分まで延ばし、GitHub がそれより遅い再試行時刻を示した場合はその時刻まで待つ。
 
 `on_create` は有効化後に作成された PR の最初の確定判定を使う。初回の判定が不明なら次回の取得で再確認する。不一致が確定した PR は、更新や再オープンで作成時の起動要求を追加しない。
+
+## 手動起動と実行の確認
+
+実行には PATH 上の Git と [Conductor v0.1.47](https://github.com/microsoft/conductor/releases/tag/v0.1.47) が必要。リポジトリ専用のクローンを `checkout` に指定し、GitHub 上の登録先を `origin` に設定する。`trusted_ref` には origin のブランチまたはタグを指定する。
+
+以下は `poller.yaml` で `example` リポジトリに登録した `develop` を Issue 123 に手動で起動する例。監視が無効な登録先も手動起動できる。
+
+```powershell
+.\ariadflow.exe run -config poller.yaml -once
+.\ariadflow.exe enqueue -config poller.yaml -repo example -kind issue -number 123 -workflow develop -request-id develop-123-first
+.\ariadflow.exe run -config poller.yaml
+```
+
+別の PowerShell から `queue` で履歴を表示し、`queue -id <ID>` で1件を確認する。`cancel -id <要求ID>` は待機中の要求を取り消す。`stop -id <実行ID>` は実行中のプロセスの停止を要求する。停止や異常終了後に確認待ちになった場合は、子プロセスの停止と GitHub・成果物を照合したうえで `resolve -id <実行ID>` を実行する。`rerun -id <実行ID>` は新しい手動要求を登録する。`enqueue` と `rerun` は同じ `-request-id` で再送できる。
+
+PR の実行では、GitHub のクローズ参照から同じリポジトリ内の Issue を1件だけ確認できれば、その Issue と排他する。対応が不明なときは、リポジトリ設定の `pull_request_issues` に PR 番号と Issue 番号を書いて明示する。単独 PR と確認した場合は値を `0` にする。例として `pull_request_issues: {42: 123, 43: 0}` は、PR 42 を Issue 123 と排他し、PR 43 を単独として扱う。
+
+実行ごとに固定した SHA の worktree、`context.json`、`workflow.log` を `data_dir/runs/<実行ID>/` に置く。同じ対象や対応 Issue は直列化し、全体の並列実行数は `parallel_runs`、制限時間は `run_timeout`（既定60分）で設定する。ログは10 MiBまで保存し、終了済みの古いログを30日で削除する。作業用 worktree は成果物を確認できるよう残す。結果アクションによるラベル・Status の反映は工程5で実装する。
+
+結果を組み立てるスクリプトの出力は UTF-8 にする。PowerShell のスクリプトでは `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)` を設定する。
 
 ## 設定の再読込と復旧
 

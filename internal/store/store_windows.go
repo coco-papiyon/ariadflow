@@ -24,7 +24,10 @@ var initialSchema string
 //go:embed migrations/002_monitor.sql
 var monitorSchema string
 
-var migrations = []string{initialSchema, monitorSchema}
+//go:embed migrations/003_runner.sql
+var runnerSchema string
+
+var migrations = []string{initialSchema, monitorSchema, runnerSchema}
 
 const applicationID = 0x41524941 // ARIA
 
@@ -48,14 +51,10 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	location := url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(filepath.Join(dir, "poller.sqlite"))}
-	params := url.Values{"_pragma": {"foreign_keys(ON)", "busy_timeout(5000)"}}
-	location.RawQuery = params.Encode()
-	db, err := sql.Open("sqlite", location.String())
+	db, err := openDatabase(dir, "")
 	if err != nil {
 		return nil, errors.Join(err, unlockFile(lock))
 	}
-	db.SetMaxOpenConns(1)
 	s := &Store{db: db, lock: lock}
 	if err := s.migrate(ctx); err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate SQLite: %w", err), s.Close())
@@ -71,7 +70,41 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	if s.lock == 0 {
+		return s.db.Close()
+	}
 	return errors.Join(s.db.Close(), unlockFile(s.lock))
+}
+
+func openDatabase(dir, mode string) (*sql.DB, error) {
+	location := url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(filepath.Join(dir, "poller.sqlite"))}
+	params := url.Values{"_pragma": {"foreign_keys(ON)", "busy_timeout(5000)"}}
+	if mode != "" {
+		params.Set("mode", mode)
+	}
+	location.RawQuery = params.Encode()
+	db, err := sql.Open("sqlite", location.String())
+	if err == nil {
+		db.SetMaxOpenConns(1)
+	}
+	return db, err
+}
+
+// OpenControl is for transactional queue commands while the Poller owns
+// the OS lock. It never starts workers or alters the database schema.
+func OpenControl(ctx context.Context, dir string) (*Store, error) {
+	db, err := openDatabase(dir, "rw")
+	if err != nil {
+		return nil, err
+	}
+	var id, version int
+	if err := db.QueryRowContext(ctx, "SELECT application_id, user_version FROM pragma_application_id, pragma_user_version").Scan(&id, &version); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	if id != applicationID || version != len(migrations) {
+		return nil, errors.Join(errors.New("initialize or upgrade the Poller database with run -once"), db.Close())
+	}
+	return &Store{db: db}, nil
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -1,6 +1,7 @@
 version: 1
 poll_interval: 5m
 parallel_runs: 1
+run_timeout: 60m
 data_dir: ./data
 dashboard_addr: 127.0.0.1:8080
 repositories:

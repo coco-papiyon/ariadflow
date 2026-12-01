@@ -25,8 +25,8 @@ func (cfg *Config) validate(base string) ([]string, error) {
 	if cfg.Version != 1 {
 		return nil, errors.New("version must be 1")
 	}
-	if cfg.PollInterval <= 0 || cfg.ParallelRuns <= 0 {
-		return nil, errors.New("poll_interval and parallel_runs must be positive")
+	if cfg.PollInterval <= 0 || cfg.ParallelRuns <= 0 || cfg.RunTimeout <= 0 {
+		return nil, errors.New("poll_interval, parallel_runs and run_timeout must be positive")
 	}
 	dataDir, err := resolvePath(base, cfg.DataDir)
 	if err != nil {
@@ -87,6 +87,11 @@ func (repo *Repository) validate(base string) error {
 	}
 	if !validRef(repo.TrustedRef) {
 		return errors.New("trusted_ref must be a full Git ref under refs/")
+	}
+	for pr, issue := range repo.PullRequestIssues {
+		if pr <= 0 || issue < 0 || pr == issue {
+			return errors.New("pull_request_issues maps positive PR numbers to an Issue number or 0 for a standalone PR")
+		}
 	}
 	checkout, err := resolvePath(base, repo.Checkout)
 	if err != nil {

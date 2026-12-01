@@ -24,8 +24,14 @@ func main() {
 }
 
 func command(ctx context.Context, args []string, output, diagnostics io.Writer) (result error) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "queue", "enqueue", "rerun", "cancel", "stop", "resolve":
+			return controlCommand(ctx, args, output, diagnostics)
+		}
+	}
 	if len(args) == 0 || (args[0] != "check-config" && args[0] != "run") {
-		return errors.New("usage: ariadflow check-config|run [-config poller.yaml]")
+		return errors.New("usage: ariadflow check-config|run|queue|enqueue|rerun|cancel|stop|resolve [-config poller.yaml]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
@@ -70,13 +76,39 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 
 	monitor := session.StartMonitor(ctx)
 	defer monitor.Close()
-	monitor.Step(session.Current(), time.Now())
+	dispatch, err := session.StartDispatcher(ctx)
+	if err != nil {
+		return err
+	}
+	defer dispatch.Close()
+	step := func() {
+		if wakeups, err := session.PollWakeups(ctx); err != nil {
+			fmt.Fprintf(diagnostics, "poll wakeup: %v\n", err)
+		} else {
+			for _, repo := range wakeups {
+				monitor.Request(repo)
+			}
+		}
+		monitor.Step(session.Current(), time.Now())
+		if err := dispatch.Step(session.Current()); err != nil {
+			fmt.Fprintf(diagnostics, "queue: %v\n", err)
+		}
+	}
+	step()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case execution := <-dispatch.Results():
+			dispatch.Finish(execution)
+			if execution.Err != nil {
+				fmt.Fprintf(diagnostics, "request %s: %v\n", execution.RequestID, execution.Err)
+			} else if execution.RunID != "" {
+				fmt.Fprintf(output, "recorded run %s for request %s\n", execution.RunID, execution.RequestID)
+			}
+			step()
 		case observation := <-monitor.Results():
 			if monitor.Finish(observation) {
 				if observation.Err != nil {
@@ -88,7 +120,7 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 					}
 				}
 			}
-			monitor.Step(session.Current(), time.Now())
+			step()
 		case <-ticker.C:
 			changed, err := session.Reload(ctx)
 			if err != nil {
@@ -96,14 +128,14 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 					lastError = err.Error()
 					fmt.Fprintln(diagnostics, "keeping current configuration:", lastError)
 				}
-				monitor.Step(session.Current(), time.Now())
+				step()
 				continue
 			}
 			if changed || lastError != "" {
 				report(output, diagnostics, session.Current())
 			}
 			lastError = ""
-			monitor.Step(session.Current(), time.Now())
+			step()
 		}
 	}
 }
