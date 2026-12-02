@@ -59,6 +59,15 @@ PR の実行では、GitHub のクローズ参照から同じリポジトリ内�
 
 設計は `ariadflow/design-<Issue番号>` に公開し、Issue に設計コミットのリンクを記録する。開発は `ariadflow/issue-<Issue番号>` を使い、同じブランチの PR があれば再利用する。PRレビューは HEAD とベースに対応する記録を再利用し、CI と GitHub のマージ判定を確認する。修正の push は同じリポジトリに属する PR の HEAD ブランチを対象とする。
 
+## リポジトリ初期化
+
+`init` は対象クローンを調べ、ワークフロー、スキル、Poller 設定と運用手順の案を生成する。出力先の `proposal/`、`report.md`、`changes.diff` を確認してから、採用する変更を通常のブランチ・PR で反映する。 [テンプレートのカスタマイズと再生成](docs/init-customization.md)
+
+```powershell
+.\ariadflow.exe init -checkout C:\dev\example -repo owner/example
+.\ariadflow.exe init -checkout C:\dev\example -offline
+```
+
 ## Codex の利用枠と再開
 
 ChatGPT ログインを使うワークフローで `codex_profile` と `codex_auto_resume: true` を設定する。Codex の通常の設定を使う場合は `codex_profile: default` を指定する。標準ワークフローは Poller 経由で Codex App Server を使い、リセット可能な利用枠を特定するとチェックポイントを `data_dir/runs/<実行ID>/checkpoints/` に保存する。

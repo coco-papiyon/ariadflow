@@ -39,35 +39,35 @@ type Repository struct {
 	AuthProfile       string              `yaml:"auth_profile"`
 	Enabled           bool                `yaml:"enabled"`
 	TrustedRef        string              `yaml:"trusted_ref"`
-	DesignApproval    *Approval           `yaml:"design_approval"`
+	DesignApproval    *Approval           `yaml:"design_approval,omitempty"`
 	Workflows         map[string]Workflow `yaml:"workflows"`
-	Rules             []Rule              `yaml:"rules"`
-	PullRequestIssues map[int]int         `yaml:"pull_request_issues"`
+	Rules             []Rule              `yaml:"rules,omitempty"`
+	PullRequestIssues map[int]int         `yaml:"pull_request_issues,omitempty"`
 }
 
 type Workflow struct {
 	Path                   string         `yaml:"path"`
-	CodexProfile           string         `yaml:"codex_profile"`
-	CodexAutoResume        bool           `yaml:"codex_auto_resume"`
-	CodexResumeMaxAttempts *int           `yaml:"codex_resume_max_attempts"`
-	OnResult               []ResultAction `yaml:"on_result"`
+	CodexProfile           string         `yaml:"codex_profile,omitempty"`
+	CodexAutoResume        bool           `yaml:"codex_auto_resume,omitempty"`
+	CodexResumeMaxAttempts *int           `yaml:"codex_resume_max_attempts,omitempty"`
+	OnResult               []ResultAction `yaml:"on_result,omitempty"`
 }
 
 type ResultAction struct {
 	Outcome     string `yaml:"outcome"`
 	Code        string `yaml:"code"`
-	TargetScope string `yaml:"target_scope"`
+	TargetScope string `yaml:"target_scope,omitempty"`
 	Changes     `yaml:",inline"`
 }
 
 type Changes struct {
-	AddLabels     []string      `yaml:"add_labels"`
-	RemoveLabels  []string      `yaml:"remove_labels"`
-	ProjectStatus *StatusChange `yaml:"project_status"`
+	AddLabels     []string      `yaml:"add_labels,omitempty"`
+	RemoveLabels  []string      `yaml:"remove_labels,omitempty"`
+	ProjectStatus *StatusChange `yaml:"project_status,omitempty"`
 }
 
 type Approval struct {
-	AuthProfile string `yaml:"auth_profile"`
+	AuthProfile string `yaml:"auth_profile,omitempty"`
 	Changes     `yaml:",inline"`
 }
 
@@ -76,7 +76,7 @@ type StatusChange struct {
 	Number        int     `yaml:"number"`
 	Field         string  `yaml:"field"`
 	Value         string  `yaml:"value"`
-	ExpectedValue *string `yaml:"expected_value"`
+	ExpectedValue *string `yaml:"expected_value,omitempty"`
 }
 
 type ProjectStatus struct {
@@ -96,15 +96,15 @@ type Rule struct {
 }
 
 type Condition struct {
-	All           []Condition    `yaml:"all"`
-	Any           []Condition    `yaml:"any"`
-	Not           *Condition     `yaml:"not"`
-	Label         *string        `yaml:"label"`
-	Assignee      *string        `yaml:"assignee"`
-	Title         *string        `yaml:"title"`
-	State         *string        `yaml:"state"`
-	ProjectStatus *ProjectStatus `yaml:"project_status"`
-	HasConflicts  *bool          `yaml:"has_conflicts"`
+	All           []Condition    `yaml:"all,omitempty"`
+	Any           []Condition    `yaml:"any,omitempty"`
+	Not           *Condition     `yaml:"not,omitempty"`
+	Label         *string        `yaml:"label,omitempty"`
+	Assignee      *string        `yaml:"assignee,omitempty"`
+	Title         *string        `yaml:"title,omitempty"`
+	State         *string        `yaml:"state,omitempty"`
+	ProjectStatus *ProjectStatus `yaml:"project_status,omitempty"`
+	HasConflicts  *bool          `yaml:"has_conflicts,omitempty"`
 }
 
 // Snapshot is a validated version. Consumers treat its configuration as read-only.

@@ -43,6 +43,10 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 }
 
 func process(ctx context.Context, exe, dir string, args, env []string, limit int) (result processResult, err error) {
+	return processInput(ctx, exe, dir, args, env, limit, "")
+}
+
+func processInput(ctx context.Context, exe, dir string, args, env []string, limit int, input string) (result processResult, err error) {
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
@@ -61,7 +65,10 @@ func process(ctx context.Context, exe, dir string, args, env []string, limit int
 		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
 		return result, err
 	}
-	null, err := os.Open("NUL")
+	if input == "" {
+		input = "NUL"
+	}
+	null, err := os.Open(input)
 	if err != nil {
 		return result, err
 	}

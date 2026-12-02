@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/coco-papiyon/ariadflow/internal/codex"
 	"github.com/coco-papiyon/ariadflow/internal/config"
+	"github.com/coco-papiyon/ariadflow/internal/github"
 	"github.com/coco-papiyon/ariadflow/internal/monitor"
 )
 
@@ -125,7 +125,7 @@ func prepareAt(ctx context.Context, dataDir, runID string, repo config.Repositor
 		return Prepared{}, errors.New("checkout is not the registered Git worktree root")
 	}
 	origin, err := gitCommand(ctx, git, repo.Checkout, "remote", "get-url", "origin")
-	if err != nil || !matchesOrigin(origin, repo.GitHub) {
+	if err != nil || !strings.EqualFold(github.OriginRepository(origin), repo.GitHub) {
 		return Prepared{}, errors.New("checkout origin does not match the registered GitHub repository")
 	}
 	ref, err := remoteRef(repo.TrustedRef)
@@ -172,19 +172,6 @@ func prepareAt(ctx context.Context, dataDir, runID string, repo config.Repositor
 	}
 	p.Workflow, err = workflowFile(p.Worktree, workflow.Path)
 	return p, err
-}
-
-func matchesOrigin(remote, github string) bool {
-	if strings.HasPrefix(remote, "git@github.com:") {
-		return strings.EqualFold(strings.TrimSuffix(strings.TrimPrefix(remote, "git@github.com:"), ".git"), github)
-	}
-	address, err := url.Parse(remote)
-	if err != nil || !strings.EqualFold(address.Host, "github.com") || address.RawQuery != "" || address.Fragment != "" {
-		return false
-	}
-	supported := (address.Scheme == "https" && address.User == nil) ||
-		(address.Scheme == "ssh" && address.User != nil && address.User.String() == "git")
-	return supported && strings.EqualFold(strings.TrimSuffix(strings.TrimPrefix(address.Path, "/"), ".git"), github)
 }
 
 func remoteRef(ref string) (string, error) {

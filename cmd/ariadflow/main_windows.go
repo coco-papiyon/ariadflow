@@ -27,6 +27,8 @@ func main() {
 func command(ctx context.Context, args []string, output, diagnostics io.Writer) (result error) {
 	if len(args) > 0 {
 		switch args[0] {
+		case "init":
+			return initCommand(ctx, args[1:], output, diagnostics)
 		case "codex-turn":
 			return codexTurn(ctx, args[1:], output, diagnostics)
 		case "queue", "enqueue", "rerun", "cancel", "stop", "resolve", "approve", "effects", "retry-effects", "resolve-effects", "codex-usage", "resolve-codex":
@@ -34,7 +36,7 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 		}
 	}
 	if len(args) == 0 || (args[0] != "check-config" && args[0] != "run") {
-		return errors.New("usage: ariadflow check-config|run|queue|enqueue|rerun|cancel|stop|resolve|approve|effects|retry-effects|resolve-effects|codex-usage|resolve-codex [-config poller.yaml]")
+		return errors.New("usage: ariadflow init|check-config|run|queue|enqueue|rerun|cancel|stop|resolve|approve|effects|retry-effects|resolve-effects|codex-usage|resolve-codex (use <command> -h for options)")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
