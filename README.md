@@ -104,3 +104,5 @@ Poller はプロファイル単位で利用枠を取得する。通常は5分間
 ```powershell
 go test ./...
 ```
+
+Windows 実機での受入手順と、非公開の2リポジトリ・Project での試運転結果を記録している。 [Windows 試運転記録](docs/windows-trial.md)

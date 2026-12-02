@@ -103,6 +103,10 @@ PR を操作する工程は HEAD・ベースと既存の PR・レビュー記録
 - `.conductor/init/` の `init.yaml`、`instructions.md`、各テンプレートを取り込み、未指定箇所には標準値を使う。設定と結果コード、生成先と参照先、既存スキルの再利用、Project Status の不足・明示値を検証し、一時領域に根拠・未確定事項・差分を出す。
 - `conductor validate`、読み取り権限、GitHub に書き込まないスモーク実行を確認する。`docs/init-customization.md` にテンプレートの対応、既定値、差分の確認と再生成の例を記載する。生成案の適用は人間のレビューと通常のブランチ・PR 手順を通し、信頼済み ref から登録する。
 
+### 9. 複数リポジトリでの試運転
+
+非公開の試験専用リポジトリ2件と Project を用意した。Windows での再現手順、実 GitHub で確認した結果、ローカルで障害を再現した項目を記録する。 [Windows 試運転記録](../windows-trial.md)
+
 ## 受入と試運転
 
 ルール評価と時刻制御は固定時刻と API 応答のフィクスチャで検証する。キューと復旧は実 SQLite で再起動や並行取得を再現する。最後に、Windows の実 Conductor・Codex と、書き込み検証用の2つの GitHub リポジトリおよび Project で確認する。GitHub の書き込み検証は対象 Project の権限を持つ `gh` プロファイルから始める。
