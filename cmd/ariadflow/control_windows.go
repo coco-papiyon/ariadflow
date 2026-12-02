@@ -2,23 +2,18 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"path/filepath"
-	"regexp"
 	"time"
 
 	"github.com/coco-papiyon/ariadflow/internal/config"
-	"github.com/coco-papiyon/ariadflow/internal/github"
 	"github.com/coco-papiyon/ariadflow/internal/poller"
 	"github.com/coco-papiyon/ariadflow/internal/store"
 )
-
-var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 
 func controlCommand(parent context.Context, args []string, output, diagnostics io.Writer) (result error) {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -54,7 +49,7 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 	if flags.NArg() != 0 || (id == "" && operation != "queue" && operation != "enqueue" && operation != "approve" && operation != "effects" && operation != "codex-usage") {
 		return errors.New("supply the request or run ID with -id")
 	}
-	if requestID != "" && !requestIDPattern.MatchString(requestID) {
+	if requestID != "" && !poller.ValidRequestID(requestID) {
 		return errors.New("invalid request ID")
 	}
 	if args[0] == "enqueue" && (repo == "" || workflow == "" || number <= 0 ||
@@ -90,6 +85,7 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 	if err != nil {
 		return err
 	}
+	operator := poller.NewOperator(db)
 	switch args[0] {
 	case "resolve-codex":
 		return db.CodexWaitTransition(ctx, id, "dismissed", "operator released the Codex wait")
@@ -113,7 +109,7 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(map[string]any{"profiles": profiles, "usage": usage, "waits": waits})
 	case "approve":
-		return approve(ctx, db, snapshot, repo, number, requestID, output)
+		return printOperation(output, func() (string, error) { return operator.Approve(ctx, snapshot, repo, number, requestID, "") })
 	case "effects":
 		batches, err := db.Effects(ctx, id)
 		if err != nil {
@@ -143,78 +139,19 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 	case "stop", "resolve":
 		return db.ChangeRun(ctx, id, args[0])
 	case "rerun":
-		entries, err := db.QueueEntries(ctx, id)
-		if err != nil {
-			return err
-		}
-		if len(entries) != 1 || entries[0].TargetNumber == 0 {
-			return errors.New("saved request or target number is unavailable")
-		}
-		e := entries[0]
-		if e.RunState == "running" || e.NeedsConfirmation || e.RequestState == "queued" {
-			return errors.New("finish or resolve the previous request before rerunning it")
-		}
-		repo, kind, number, workflow = e.Repository, e.TargetKind, e.TargetNumber, e.Workflow
-		return enqueue(ctx, db, snapshot, repo, kind, number, workflow, requestID, e.Target, output)
+		return printOperation(output, func() (string, error) { return operator.Rerun(ctx, snapshot, id, requestID) })
 	default:
-		return enqueue(ctx, db, snapshot, repo, kind, number, workflow, requestID, "", output)
+		return printOperation(output, func() (string, error) {
+			return operator.Enqueue(ctx, snapshot, repo, kind, number, workflow, requestID, "")
+		})
 	}
 }
 
-func approve(ctx context.Context, db *store.Store, snapshot *config.Snapshot, repoID string, number int, requestID string, output io.Writer) error {
-	for _, repo := range snapshot.Config.Repositories {
-		if repo.ID != repoID {
-			continue
-		}
-		if repo.DesignApproval == nil {
-			return errors.New("design_approval is not configured for this repository")
-		}
-		if p := repo.DesignApproval.AuthProfile; p != "" {
-			repo.AuthProfile = p
-		}
-		target, _, err := github.New().Lookup(ctx, repo, config.Issue, number, nil)
-		if err != nil {
-			return err
-		}
-		if target.State != "open" {
-			return errors.New("the Issue is closed")
-		}
-		if requestID == "" {
-			requestID = rand.Text()
-		}
-		plan := store.EffectPlan{ID: "approval-" + requestID, GitHub: repo.GitHub, Profile: repo.AuthProfile,
-			Specs: poller.EffectSteps(target.ID, config.Issue, repo.DesignApproval.Changes)}
-		if err := db.SaveApproval(ctx, plan, repo.ID, target.ID, snapshot.Revision); err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(output, plan.ID)
+func printOperation(output io.Writer, operation func() (string, error)) error {
+	id, err := operation()
+	if err != nil {
 		return err
 	}
-	return errors.New("repository is not registered")
-}
-
-func enqueue(ctx context.Context, db *store.Store, snapshot *config.Snapshot, repoID, kind string, number int,
-	workflow, requestID, expectedTarget string, output io.Writer) error {
-	for _, repo := range snapshot.Config.Repositories {
-		if repo.ID != repoID {
-			continue
-		}
-		if _, ok := repo.Workflows[workflow]; !ok {
-			return errors.New("workflow is not registered for this repository")
-		}
-		target, _, err := github.New().Lookup(ctx, repo, kind, number, nil)
-		if err != nil {
-			return err
-		}
-		if expectedTarget != "" && target.ID != expectedTarget {
-			return errors.New("the saved GitHub target identity changed")
-		}
-		id, err := db.Enqueue(ctx, requestID, repoID, workflow, snapshot.Revision, target)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(output, id)
-		return err
-	}
-	return errors.New("repository is not registered")
+	_, err = fmt.Fprintln(output, id)
+	return err
 }

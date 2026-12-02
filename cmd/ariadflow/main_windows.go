@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coco-papiyon/ariadflow/internal/config"
+	"github.com/coco-papiyon/ariadflow/internal/dashboard"
 	"github.com/coco-papiyon/ariadflow/internal/poller"
 )
 
@@ -75,6 +76,12 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 	if *once {
 		return nil
 	}
+	web, err := dashboard.Start(session)
+	if err != nil {
+		return fmt.Errorf("start dashboard: %w", err)
+	}
+	defer web.Close()
+	fmt.Fprintln(output, "dashboard", web.Address)
 
 	monitor := session.StartMonitor(ctx)
 	defer monitor.Close()
@@ -113,6 +120,8 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 		select {
 		case <-ctx.Done():
 			return nil
+		case err := <-web.Errors:
+			return fmt.Errorf("dashboard: %w", err)
 		case probe := <-quota.Results():
 			count, err := quota.Finish(session.Current(), probe)
 			if err != nil {

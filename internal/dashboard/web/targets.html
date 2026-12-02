@@ -1,0 +1,70 @@
+{{define "targets"}}
+<form class="filters" method="get" action="/targets">
+  <label>リポジトリ<select name="repo"><option value="">すべて</option>{{range .Repos}}<option value="{{.ID}}" {{if eq $.Data.Filter.Repository .ID}}selected{{end}}>{{.GitHub}}</option>{{end}}</select></label>
+  <label>種別<select name="kind"><option value="">すべて</option><option value="issue" {{if eq .Data.Filter.Kind "issue"}}selected{{end}}>Issue</option><option value="pull_request" {{if eq .Data.Filter.Kind "pull_request"}}selected{{end}}>PR</option></select></label>
+  <label>状態<select name="state"><option value="">すべて</option>{{range $state := strings "open,closed,missing,deleted,inaccessible"}}<option value="{{$state}}" {{if eq $.Data.Filter.State $state}}selected{{end}}>{{state $state}}</option>{{end}}</select></label>
+  <label>ラベル<input name="label" value="{{.Data.Filter.Label}}" placeholder="例：design-ready"></label>
+  <button>絞り込む</button>
+</form>
+<section class="panel">
+  <div class="panel-head"><h2>検出した Issue・PR</h2></div>
+  {{if .Data.List}}<div class="table-scroll"><table><thead><tr><th>対象</th><th>リポジトリ</th><th>GitHub の状態</th><th>ラベル</th><th>最終検出</th></tr></thead>
+  <tbody>{{range .Data.List}}<tr>
+    <td><span class="muted">{{state .Kind}} #{{.Number}}</span><br><a class="row-title" href="{{targetURL .Repository .ID}}">{{.Title}}</a></td>
+    <td>{{.Repository}}</td>
+    <td>{{if eq .Availability "available"}}<span class="tag {{.State}}">{{state .State}}</span>{{else}}<span class="tag attention">{{state .Availability}}</span>{{end}}</td>
+    <td>{{range .Labels}}<span class="tag">{{.}}</span> {{else}}—{{end}}</td><td class="nowrap">{{stamp .ObservedAt}}</td>
+  </tr>{{end}}</tbody></table></div>{{else}}<p class="empty">条件に一致する検出記録がありません。</p>{{end}}
+</section>
+{{template "pagination" .Data.Pages}}
+{{end}}
+
+{{define "target"}}
+<div class="tools"><a class="button secondary" href="/targets?repo={{.Data.Repo.ID}}">一覧へ戻る</a><a class="button secondary" href="{{.Data.GitHub}}" target="_blank" rel="noreferrer">GitHub で開く ↗</a></div>
+<div class="columns">
+<section class="panel">
+  <div class="panel-head"><h2>GitHub の進捗</h2>{{if eq .Data.Row.Availability "available"}}<span class="tag {{.Data.Row.State}}">{{state .Data.Row.State}}</span>{{else}}<span class="tag attention">{{state .Data.Row.Availability}}</span>{{end}}</div>
+  <dl class="details">
+    <dt>最終検出</dt><dd>{{stamp .Data.Row.ObservedAt}}</dd>
+    <dt>GitHub 更新日時</dt><dd>{{clock .Data.Row.UpdatedAt}}</dd>
+    <dt>ラベル</dt><dd>{{range .Data.Row.Labels}}<span class="tag">{{.}}</span> {{else}}—{{end}}</dd>
+    <dt>担当者</dt><dd>{{join .Data.Row.Assignees}}</dd>
+    <dt>Project Status</dt><dd>{{range $key,$status:=.Data.Row.Statuses}}<span class="tag">{{$status}}</span> <span class="muted">{{$key}}</span><br>{{else}}不明{{end}}</dd>
+    {{if eq .Data.Row.Kind "pull_request"}}<dt>コンフリクト</dt><dd>{{conflicts .Data.Row.HasConflicts}}</dd>{{end}}
+  </dl>
+</section>
+<section class="panel">
+  <div class="panel-head"><h2>ワークフロー操作</h2></div>
+  <div class="panel-body">
+  {{if ne .Data.Row.Availability "available"}}<p>GitHub で対象の状態を確認してください。</p>{{else}}
+    {{if .Data.Repo.Workflows}}<form method="post" action="/actions" data-confirm="{{state .Data.Row.Kind}} #{{.Data.Row.Number}} で選択したワークフローを起動しますか？">
+      {{template "operationFields" .}}
+      <input type="hidden" name="repo" value="{{.Data.Repo.ID}}"><input type="hidden" name="node" value="{{.Data.Row.ID}}">
+      <label>起動するワークフロー<select name="workflow" required><option value="">選択してください</option>{{range $id,$flow:=.Data.Repo.Workflows}}<option value="{{$id}}">{{$id}}</option>{{end}}</select></label>
+      <button name="action" value="enqueue">キューに追加</button>
+    </form>{{else}}<p>このリポジトリに登録済みのワークフローがありません。</p>{{end}}
+    {{if .Data.Design}}<div class="separator"></div><a href="{{.Data.Design}}" target="_blank" rel="noreferrer">設計書を開く ↗</a>
+      {{if eq .Data.Row.State "open"}}<form class="inline-form" method="post" action="/actions" data-confirm="Issue #{{.Data.Row.Number}} の設計を承認しますか？">
+        {{template "operationFields" .}}
+        <input type="hidden" name="repo" value="{{.Data.Repo.ID}}"><input type="hidden" name="node" value="{{.Data.Row.ID}}">
+        <button class="secondary" name="action" value="approve">設計を承認</button>
+      </form>{{end}}
+    {{end}}
+  {{end}}
+  </div>
+</section>
+</div>
+<section class="panel"><div class="panel-head"><h2>実行履歴</h2></div>{{template "runRows" .Data.History}}<div class="panel-foot"><a href="/runs?repo={{.Data.Repo.ID}}&amp;target={{.Data.Row.ID}}">この対象の実行一覧</a></div></section>
+{{if .Data.Approvals}}<section class="panel"><div class="panel-head"><h2>設計承認の反映</h2></div>{{template "effects" (effectSection .CSRF .Data.Approvals)}}</section>{{end}}
+<section class="panel"><div class="panel-head"><h2>起動ルールの評価</h2></div>{{template "ruleRows" .Data.Rules}}</section>
+{{end}}
+
+{{define "operationFields"}}
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="request" value="{{.RequestID}}"><input type="hidden" name="revision" value="{{.Revision}}">
+{{end}}
+
+{{define "ruleRows"}}
+{{if .}}<div class="table-scroll"><table><thead><tr><th>ルール</th><th>対象 ID</th><th>直近の確定評価</th><th>基準の作成日時</th><th>遷移番号</th></tr></thead>
+<tbody>{{range .}}<tr><td><code>{{.Rule}}</code></td><td><code>{{.Target}}</code></td><td>{{if .Matched}}一致{{else}}不一致{{end}}</td><td>{{stamp .Since}}</td><td>{{.Transition}}</td></tr>{{end}}</tbody></table></div>
+{{else}}<p class="empty">記録された評価はありません。</p>{{end}}
+{{end}}

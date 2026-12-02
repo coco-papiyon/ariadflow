@@ -125,13 +125,21 @@ func readBatch(ctx context.Context, tx *sql.Tx, id string) (b EffectBatch, err e
 }
 
 func (s *Store) Effects(ctx context.Context, id string) ([]EffectBatch, error) {
+	return s.effects(ctx, `SELECT id FROM effect_batches WHERE ?='' OR id=? OR run_id=? ORDER BY created_at DESC,id LIMIT 100`, id, id, id)
+}
+
+func (s *Store) ApprovalEffects(ctx context.Context, repo, node string) ([]EffectBatch, error) {
+	return s.effects(ctx, `SELECT id FROM effect_batches WHERE repository_id=? AND target_node_id=? AND kind='approval'
+		ORDER BY created_at DESC,id LIMIT 30`, repo, node)
+}
+
+func (s *Store) effects(ctx context.Context, query string, args ...any) ([]EffectBatch, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM effect_batches WHERE ?='' OR id=? OR run_id=?
-		ORDER BY created_at DESC,id LIMIT 100`, id, id, id)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

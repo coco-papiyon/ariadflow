@@ -250,19 +250,38 @@ type QueueEntry struct {
 	TargetNumber                                                                             int
 	ExitCode                                                                                 *int64
 	NeedsConfirmation, StopRequested, TimedOut                                               bool
+	Rule, Reason, ConfigRevision, DetectedAt                                                 string
+	CodexState                                                                               string
+	EffectsAttention                                                                         bool
+}
+
+type QueueFilter struct {
+	ID, Repository, Target, Status string
+	Offset                         int
 }
 
 func (s *Store) QueueEntries(ctx context.Context, id string) ([]QueueEntry, error) {
+	return s.QueueHistory(ctx, QueueFilter{ID: id})
+}
+
+func (s *Store) QueueHistory(ctx context.Context, filter QueueFilter) ([]QueueEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT q.id,q.repository_id,q.target_node_id,q.target_kind,coalesce(q.target_number,s.number,0),
 		       q.workflow_id,q.trigger_kind,q.state,coalesce(q.last_error,''),
 		       coalesce(r.id,''),coalesce(r.state,''),coalesce(r.failure_reason,''),coalesce(r.workflow_revision,''),
 		       coalesce(r.log_path,''),coalesce(r.result_json,''),q.requested_at,coalesce(r.started_at,''),
 		       coalesce(r.ended_at,''),r.exit_code,coalesce(r.needs_confirmation,0),coalesce(r.stop_requested,0),
-		       coalesce(r.timed_out,0)
+		       coalesce(r.timed_out,0),coalesce(q.rule_id,''),q.reason,q.config_revision,coalesce(q.detected_at,''),
+		       coalesce(c.state,''),exists(SELECT 1 FROM effect_batches b WHERE b.run_id=r.id AND b.state='attention')
 		FROM launch_requests q LEFT JOIN runs r ON r.request_id=q.id
 		LEFT JOIN snapshots s ON s.repository_id=q.repository_id AND s.node_id=q.target_node_id
-		WHERE ?='' OR q.id=? OR r.id=? ORDER BY q.requested_at DESC,q.id DESC LIMIT 100`, id, id, id)
+		LEFT JOIN codex_waits c ON c.run_id=r.id
+		WHERE (?1='' OR q.id=?1 OR r.id=?1) AND (?2='' OR q.repository_id=?2) AND (?3='' OR q.target_node_id=?3)
+		  AND (?4='' OR ?4=CASE WHEN coalesce(r.needs_confirmation,0)=1 OR c.state='attention'
+		    OR exists(SELECT 1 FROM effect_batches b WHERE b.run_id=r.id AND b.state='attention') THEN 'attention'
+		    WHEN c.state='waiting' THEN 'waiting'
+		    WHEN r.state IS NOT NULL THEN r.state ELSE q.state END)
+		ORDER BY q.requested_at DESC,q.id DESC LIMIT 100 OFFSET ?5`, filter.ID, filter.Repository, filter.Target, filter.Status, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +291,8 @@ func (s *Store) QueueEntries(ctx context.Context, id string) ([]QueueEntry, erro
 		var e QueueEntry
 		if err := rows.Scan(&e.RequestID, &e.Repository, &e.Target, &e.TargetKind, &e.TargetNumber, &e.Workflow, &e.Trigger, &e.RequestState, &e.RequestError,
 			&e.RunID, &e.RunState, &e.Failure, &e.Revision, &e.LogPath, &e.Result, &e.RequestedAt, &e.StartedAt, &e.EndedAt,
-			&e.ExitCode, &e.NeedsConfirmation, &e.StopRequested, &e.TimedOut); err != nil {
+			&e.ExitCode, &e.NeedsConfirmation, &e.StopRequested, &e.TimedOut, &e.Rule, &e.Reason, &e.ConfigRevision, &e.DetectedAt,
+			&e.CodexState, &e.EffectsAttention); err != nil {
 			return nil, err
 		}
 		entries = append(entries, e)

@@ -43,6 +43,14 @@ PR の実行では、GitHub のクローズ参照から同じリポジトリ内�
 
 結果を組み立てるスクリプトの出力は UTF-8 にする。PowerShell のスクリプトでは `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)` を設定する。
 
+## ダッシュボード
+
+`run` が出力する `dashboard` の URL を同じ PC のブラウザーで開く。既定は `http://127.0.0.1:8080`。ポートは `dashboard_addr` にループバック IP とポートを指定し、Poller の再起動時に切り替える。`run -once` は設定とデータベースの確認に使う。
+
+「Issue・PR」では検出済みの対象をリポジトリ・種別・状態・ラベルで絞り込める。対象詳細から設計承認や登録済みワークフローの手動起動を行い、「実行履歴」で結果・ログ・GitHub への反映を確認する。停止・取消・復旧や、未反映のラベル・Status の再試行は該当する詳細画面から行える。「Codex 使用状況」ではプロファイルごとの利用枠と、待機・再投入を確認できる。
+
+「リポジトリ設定」で対象リポジトリの YAML を編集する。プレビューでは最新の取得済みデータから一致する対象、起動先、監視基準の作り直しを表示する。Project Status などが未取得の対象は「不明」に含める。保存前に直接編集や別の画面からの保存を検知した場合は、「ファイルから再読み込み」で最新の内容を取り込み、再度プレビューする。
+
 ## 標準ワークフロー
 
 登録対象リポジトリの信頼済みブランチに [標準 Conductor 定義](examples/standard/.conductor) を取り込み、[設定例](examples/standard/poller.yaml) を Poller の YAML に反映する。設計着手判定、設計、開発、PRレビュー、レビュー指摘修正、競合解消が登録される。GitHub Project と Status の値は Poller の YAML と対象リポジトリの `.conductor/standard.json` で揃える。

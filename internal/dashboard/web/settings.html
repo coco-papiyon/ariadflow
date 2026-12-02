@@ -1,0 +1,59 @@
+{{define "settings"}}
+{{if .Data.DiskError}}
+<p class="notice error" role="alert">設定ファイルを読み込めません。直前の有効版で稼働中です。{{.Data.DiskError}}</p>
+<a class="button secondary" href="{{profileURL .Data.Repo.ID}}">設定を読み直す</a>
+{{else}}
+<section class="panel">
+<div class="panel-head"><h2>リポジトリの YAML</h2><span class="muted">編集中の版 <code title="{{.Data.Base}}">{{short .Data.Base}}</code></span></div>
+<div class="panel-body">
+  <p class="muted"><code>enabled</code> で監視を切り替え、<code>rules</code> で起動条件を設定します。設計承認の更新は <code>design_approval</code>、工程結果の更新は各ワークフローの <code>on_result</code> に記述します。</p>
+  <form method="post" action="{{profileURL .Data.Repo.ID}}/preview">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="base" value="{{.Data.Base}}"><input type="hidden" name="proof" value="{{.Data.Proof}}">
+    <label>設定 YAML<textarea name="draft" required spellcheck="false" rows="17">{{.Data.Draft}}</textarea></label>
+    <div class="tools"><button>プレビュー</button>{{if .Data.Proof}}<button class="secondary" formaction="{{profileURL .Data.Repo.ID}}/save" data-confirm="プレビューしたリポジトリ設定を保存しますか？">設定を保存</button>{{end}}<a href="{{profileURL .Data.Repo.ID}}">ファイルから再読み込み</a></div>
+  </form>
+</div>
+</section>
+{{end}}
+{{if .Data.Proof}}
+<section class="panel">
+  <div class="panel-head"><h2>起動条件のプレビュー</h2></div>
+  <p class="row-message">最新の取得済みデータで評価しています。項目が未取得の場合は不明として表示します。</p>
+  {{if .Data.Warnings}}<div class="panel-body">{{range .Data.Warnings}}<p class="notice">{{.}}</p>{{end}}</div>{{end}}
+  {{if .Data.Rules}}<div class="table-scroll"><table><thead><tr><th>ルール</th><th>一致件数と対象</th><th>起動先</th><th>監視基準</th></tr></thead>
+    <tbody>{{range .Data.Rules}}
+      <tr><td><code>{{.Rule.ID}}</code><small class="cell-detail">{{state .Rule.Trigger}}</small></td>
+      <td>{{.Count}} 件{{if .Unknown}} · 不明 {{.Unknown}} 件{{end}}
+      {{if .Matches}}<details><summary>一致した対象</summary><ul>{{range .Matches}}<li><a href="{{targetURL $.Data.Repo.ID .ID}}">#{{.Number}} {{.Title}}</a></li>{{end}}</ul></details>{{end}}</td>
+      <td><code>{{.Rule.Workflow}}</code></td><td>{{if .Reset}}<span class="tag attention">作り直し</span>{{else if .Enabled}}維持{{else}}無効{{end}}</td></tr>
+    {{end}}</tbody></table></div>{{else}}<p class="empty">起動ルールがありません。</p>{{end}}
+</section>
+{{end}}
+<section class="panel"><div class="panel-head"><h2>直近のルール評価</h2></div>{{template "ruleRows" .Data.Evaluations}}</section>
+<section class="panel"><div class="panel-head"><h2>直近の起動履歴</h2><a href="/runs?repo={{.Data.Repo.ID}}">実行一覧</a></div>{{template "runRows" .Data.History}}</section>
+{{end}}
+
+{{define "codex"}}
+{{if .Data.Profiles}}{{range .Data.Profiles}}
+<section class="panel"><div class="panel-head"><h2>{{.Name}}</h2><span class="muted">取得 {{stamp .Schedule.ObservedAt}} {{if not .Schedule.Next.IsZero}} · 次回 {{clock .Schedule.Next}}{{end}}</span></div>
+{{if .Schedule.Error}}<p class="row-message error">現在の利用枠は不明です。{{.Schedule.Error}}</p>{{end}}
+{{if .Usage}}<div class="table-scroll"><table><thead><tr><th>利用枠</th><th>期間</th><th>使用率</th><th>リセット予定</th><th>取得日時</th></tr></thead>
+<tbody>{{$profile:=.}}{{range .Usage}}
+  {{if or .Bucket.Primary (not .Bucket.Secondary)}}{{template "usageRow" (usageInfo . .Bucket.Primary $profile.Schedule.ObservedAt $profile.Schedule.Error)}}{{end}}
+  {{if .Bucket.Secondary}}{{template "usageRow" (usageInfo . .Bucket.Secondary $profile.Schedule.ObservedAt $profile.Schedule.Error)}}{{end}}
+{{end}}</tbody></table></div>{{else}}<p class="empty">利用枠の情報はまだ取得できていません。</p>{{end}}
+</section>
+{{end}}{{else}}<section class="panel"><p class="empty">Codex プロファイルが設定されていません。</p></section>{{end}}
+<section class="panel"><div class="panel-head"><h2>上限待ち・再投入履歴</h2></div>
+{{if .Data.Waits}}<div class="table-scroll"><table><thead><tr><th>実行</th><th>プロファイル / 利用枠</th><th>状態</th><th>上限検出</th><th>再投入回数</th></tr></thead>
+<tbody>{{range .Data.Waits}}<tr>
+<td><a class="row-title" href="{{runURL .RunID}}">{{.Workflow}} #{{.Number}}</a><small class="cell-detail">{{.Repository}}</small></td>
+<td>{{.Profile}} / {{.Limit.ID}}</td><td><span class="tag {{.State}}">{{state .State}}</span>{{if .Reason}}<small class="cell-detail">{{.Reason}}</small>{{end}}{{if .QueuedRequest}}<small class="cell-detail"><a href="{{runURL .QueuedRequest}}">再投入の実行へ</a></small>{{end}}</td>
+<td class="nowrap">{{clock .Detected}}</td><td>{{.Attempt}} / {{.Maximum}}</td>
+</tr>{{end}}</tbody></table></div>{{else}}<p class="empty">上限待ちの記録はありません。</p>{{end}}
+</section>
+{{end}}
+
+{{define "usageRow"}}<tr><td>{{if .Item.Bucket.Name}}{{.Item.Bucket.Name}} <span class="muted">({{.Item.Bucket.ID}})</span>{{else}}{{.Item.Bucket.ID}}{{end}}</td>
+<td>{{if .Window}}{{if .Window.Minutes}}{{.Window.Minutes}}分{{else}}不明{{end}}{{else}}不明{{end}}</td>
+<td>{{percent .Window}}{{if .Old}} <small class="muted">前回値</small>{{end}}</td><td class="nowrap">{{reset .Window}}</td><td class="nowrap">{{stamp .Item.ObservedAt}}</td></tr>{{end}}

@@ -1,0 +1,84 @@
+{{define "runs"}}
+<form class="filters" method="get" action="/runs">
+  <label>リポジトリ<select name="repo"><option value="">すべて</option>{{range .Repos}}<option value="{{.ID}}" {{if eq $.Data.Filter.Repository .ID}}selected{{end}}>{{.GitHub}}</option>{{end}}</select></label>
+  <label>実行状態<select name="state"><option value="">すべて</option>{{range $state := strings "queued,running,waiting,attention,finished,interrupted,cancelled"}}<option value="{{$state}}" {{if eq $.Data.Filter.Status $state}}selected{{end}}>{{state $state}}</option>{{end}}</select></label>
+  {{if .Data.Filter.Target}}<input type="hidden" name="target" value="{{.Data.Filter.Target}}">{{end}}
+  <button>絞り込む</button>
+</form>
+<section class="panel"><div class="panel-head"><h2>起動要求と実行</h2>{{if .Data.Filter.Target}}<a href="{{targetURL .Data.Filter.Repository .Data.Filter.Target}}">対象の詳細</a>{{end}}</div>
+{{template "runRows" .Data.List}}</section>
+{{template "pagination" .Data.Pages}}
+{{end}}
+
+{{define "runRows"}}
+{{if .}}<div class="table-scroll"><table><thead><tr><th>ワークフロー</th><th>対象</th><th>実行状態</th><th>起動理由</th><th>要求日時</th></tr></thead>
+<tbody>{{range .}}<tr>
+<td><a class="row-title" href="{{runURL .RequestID}}">{{.Workflow}}</a></td><td>{{.Repository}} / {{state .TargetKind}} #{{.TargetNumber}}</td>
+<td><span class="tag {{runState .}}">{{state (runState .)}}</span></td>
+<td>{{state .Trigger}}{{if .Rule}} <code>{{.Rule}}</code>{{end}}<small class="cell-detail">{{.Reason}}</small></td>
+<td class="nowrap">{{stamp .RequestedAt}}</td></tr>{{end}}</tbody></table></div>
+{{else}}<p class="empty">実行履歴がありません。</p>{{end}}
+{{end}}
+
+{{define "run"}}
+<div class="tools">
+  <a class="button secondary" href="/runs">実行一覧へ戻る</a>
+  {{if .Data.CanOperate}}<a class="button secondary" href="{{targetURL .Data.Entry.Repository .Data.Entry.Target}}">対象の詳細</a>{{end}}
+  {{if .Data.GitHub}}<a class="button secondary" href="{{.Data.GitHub}}" target="_blank" rel="noreferrer">GitHub で開く ↗</a>{{end}}
+  {{if .Data.Entry.LogPath}}<a class="button secondary" href="{{runURL .Data.Entry.RequestID}}/log" target="_blank" rel="noreferrer">ログを開く ↗</a>{{end}}
+</div>
+<div class="columns">
+  <section class="panel"><div class="panel-head"><h2>実行情報</h2><span class="tag {{runState .Data.Entry}}">{{state (runState .Data.Entry)}}</span></div>
+  <dl class="details">
+    <dt>起動理由</dt><dd>{{state .Data.Entry.Trigger}} · {{.Data.Entry.Reason}} {{if .Data.Entry.Rule}}<code>{{.Data.Entry.Rule}}</code>{{end}}</dd>
+    <dt>要求日時</dt><dd>{{stamp .Data.Entry.RequestedAt}}</dd>
+    <dt>開始 / 終了</dt><dd>{{stamp .Data.Entry.StartedAt}} / {{stamp .Data.Entry.EndedAt}}</dd>
+    <dt>終了コード</dt><dd>{{if .Data.Entry.ExitCode}}{{.Data.Entry.ExitCode}}{{else}}—{{end}}</dd>
+    <dt>構成の版</dt><dd><code title="{{.Data.Entry.ConfigRevision}}">{{short .Data.Entry.ConfigRevision}}</code></dd>
+    <dt>ワークフロー SHA</dt><dd><code>{{.Data.Entry.Revision}}</code></dd>
+    <dt>起動要求 ID</dt><dd><code>{{.Data.Entry.RequestID}}</code></dd>
+    <dt>実行 ID</dt><dd><code>{{.Data.Entry.RunID}}</code></dd>
+    {{if .Data.Entry.StopRequested}}<dt>停止要求</dt><dd>登録済み</dd>{{end}}
+  </dl></section>
+  <section class="panel"><div class="panel-head"><h2>工程結果</h2>{{if .Data.Result.Outcome}}<span class="tag {{.Data.Result.Outcome}}">{{state .Data.Result.Outcome}}</span>{{end}}</div>
+  <div class="panel-body">
+    {{if .Data.Result.Code}}<code>{{.Data.Result.Code}}</code><p class="preline">{{.Data.Result.Message}}</p>{{else}}<p class="muted">工程結果はまだありません。</p>{{end}}
+    {{if .Data.Entry.Failure}}<p class="notice error">{{.Data.Entry.Failure}}</p>{{end}}
+    {{if .Data.Entry.RequestError}}<p class="notice error">{{.Data.Entry.RequestError}}</p>{{end}}
+    {{if .Data.Entry.TimedOut}}<p>制限時間を超過しました。</p>{{end}}
+    {{if .Data.Entry.NeedsConfirmation}}<p>GitHub 上の状態と成果物を照合してから、確認済みにできます。</p>{{end}}
+    {{if .Data.Entry.CodexState}}<p><a href="/codex">Codex の再開記録を確認</a> · {{state .Data.Entry.CodexState}}</p>{{end}}
+    {{if .Data.CanOperate}}<form class="inline-form" method="post" action="/actions">
+      {{template "operationFields" .}}<input type="hidden" name="id" value="{{.Data.Entry.RequestID}}">
+      {{if eq .Data.Entry.RequestState "queued"}}<button class="danger" name="action" value="cancel" data-confirm="この起動要求を取り消しますか？">キューを取り消す</button>
+      {{else if eq .Data.Entry.RunState "running"}}{{if not .Data.Entry.StopRequested}}<button class="danger" name="action" value="stop" data-confirm="実行を停止しますか？">停止を要求</button>{{end}}
+      {{else if .Data.Entry.NeedsConfirmation}}<button name="action" value="resolve" data-confirm="GitHub と成果物の照合が完了しましたか？">確認済みにする</button>
+      {{else if or (eq .Data.Entry.CodexState "waiting") (eq .Data.Entry.CodexState "queued") (eq .Data.Entry.CodexState "attention")}}
+      <button class="secondary" name="action" value="resolve-codex" data-confirm="Codex の再開待機を解除しますか？">Codex 待機を解除</button>
+      {{else}}<button name="action" value="rerun" data-confirm="{{.Data.Entry.Workflow}} を同じ対象に再実行しますか？">再実行</button>{{end}}
+    </form>{{end}}
+  </div></section>
+</div>
+<section class="panel"><div class="panel-head"><h2>GitHub への反映</h2></div>{{template "effects" (effectSection .CSRF .Data.Effects)}}</section>
+{{end}}
+
+{{define "effects"}}
+{{if .Batches}}{{range .Batches}}
+  {{$retry := and (or (eq .State "failed") (eq .State "attention")) (failed .Steps)}}
+  <div class="effect"><div class="panel-head"><div><span class="tag {{.State}}">{{state .State}}</span> <code>{{.ID}}</code></div>
+    {{if or $retry (eq .State "attention")}}
+    <form class="inline-form" method="post" action="/actions">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
+      {{if $retry}}<button class="secondary" name="action" value="retry-effects">未反映分を再試行</button>{{end}}
+      {{if eq .State "attention"}}<button class="secondary" name="action" value="resolve-effects" data-confirm="GitHub の現在値を確認し、反映を終了しますか？">現在値を確認済みにする</button>{{end}}
+    </form>
+    {{end}}
+  </div>
+  {{if .Reason}}<p class="row-message">{{.Reason}}</p>{{end}}
+  {{if .Steps}}<div class="table-scroll"><table><thead><tr><th>更新対象</th><th>内容</th><th>反映状態</th></tr></thead>
+  <tbody>{{range .Steps}}
+    <tr><td><code>{{.Spec.Target}}</code></td><td>{{if .Spec.Status}}{{.Spec.Status.Owner}} / Project #{{.Spec.Status.Number}} / {{.Spec.Status.Field}} → {{.Spec.Status.Value}}{{else}}{{if .Spec.Add}}追加{{else}}削除{{end}} · {{.Spec.Label}}{{end}}</td>
+    <td><span class="tag {{.State}}">{{state .State}}</span>{{if .Reason}}<small class="cell-detail">{{.Reason}}</small>{{end}}</td></tr>
+  {{end}}</tbody></table></div>{{end}}</div>
+{{end}}{{else}}<p class="empty">反映の記録はありません。</p>{{end}}
+{{end}}
