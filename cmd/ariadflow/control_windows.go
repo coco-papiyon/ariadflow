@@ -51,7 +51,7 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 		}
 		return err
 	}
-	if flags.NArg() != 0 || (id == "" && operation != "queue" && operation != "enqueue" && operation != "approve" && operation != "effects") {
+	if flags.NArg() != 0 || (id == "" && operation != "queue" && operation != "enqueue" && operation != "approve" && operation != "effects" && operation != "codex-usage") {
 		return errors.New("supply the request or run ID with -id")
 	}
 	if requestID != "" && !requestIDPattern.MatchString(requestID) {
@@ -91,6 +91,27 @@ func controlCommand(parent context.Context, args []string, output, diagnostics i
 		return err
 	}
 	switch args[0] {
+	case "resolve-codex":
+		return db.CodexWaitTransition(ctx, id, "dismissed", "operator released the Codex wait")
+	case "codex-usage":
+		profiles, err := db.CodexSchedules(ctx)
+		if err != nil {
+			return err
+		}
+		usage, err := db.CodexUsage(ctx)
+		if err != nil {
+			return err
+		}
+		waits, err := db.CodexWaits(ctx)
+		if err != nil {
+			return err
+		}
+		for i := range waits {
+			waits[i].Limit.Account = ""
+		}
+		encoder := json.NewEncoder(output)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(map[string]any{"profiles": profiles, "usage": usage, "waits": waits})
 	case "approve":
 		return approve(ctx, db, snapshot, repo, number, requestID, output)
 	case "effects":

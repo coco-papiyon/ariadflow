@@ -94,7 +94,7 @@ func TestStandardWorkflowPipeline(t *testing.T) {
 	if os.Getenv("ARIADFLOW_CONDUCTOR_SMOKE") != "1" {
 		t.Skip("set ARIADFLOW_CONDUCTOR_SMOKE=1 to use the installed CLI")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()
 	root := t.TempDir()
 	project, remote := filepath.Join(root, "checkout"), filepath.Join(root, "remote.git")
@@ -130,6 +130,7 @@ if ($args[0] -eq 'pr' -and $args[1] -eq 'list') { '[]' }
 elseif ($args[0] -eq 'pr' -and $args[1] -eq 'create') { 'https://github.com/owner/repo/pull/7' }
 elseif ($args[0] -eq 'pr' -and $args[1] -eq 'view') {
     $head = ((& git ls-remote origin refs/heads/ariadflow/issue-123) -split '\s+')[0]
+    if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'changed-head')) { $head = 'f' * 40 }
     $base = ((& git ls-remote origin refs/heads/main) -split '\s+')[0]
     @{number=7;state='OPEN';url='https://github.com/owner/repo/pull/7';headRefOid=$head;baseRefOid=$base;
         headRefName='ariadflow/issue-123';baseRefName='main';isCrossRepository=$false;mergeable='MERGEABLE';mergeStateStatus='CLEAN';
@@ -172,7 +173,25 @@ if ($prompt -like '*Write or revise*') {
 Set-Content -LiteralPath $answer -Value '{"ok":true,"message":"fixture"}' -Encoding utf8
 exit 0
 `
-	for name, body := range map[string]string{"gh.ps1": gh, "codex.ps1": codex} {
+	const adapter = `
+$ErrorActionPreference='Stop'
+$arguments=[string[]]$args
+$promptFile=$arguments[[Array]::IndexOf($arguments,'-prompt-file')+1]
+$prompt=Get-Content -LiteralPath $promptFile -Raw
+$workspace=$arguments[[Array]::IndexOf($arguments,'-cwd')+1]
+$run=Split-Path -Leaf (Split-Path -Parent $promptFile)
+if ($run -like '*-resumed') {
+    if ($prompt -notlike '*Independently review*' -and $prompt -notlike '*Review * independently*') { throw 'Checkpoint repeated completed work' }
+    '{"decision":{"ok":true,"message":"resumed from checkpoint"}}'
+} elseif ($prompt -like '*Implement the approved design*') {
+    Set-Content -LiteralPath (Join-Path $workspace 'implemented.txt') -Value 'fixture' -Encoding utf8
+    '{"decision":{"ok":true,"message":"editing finished"}}'
+} else {
+    '{"limit":{"limit_id":"codex","account_fingerprint":"test-account","reset_at":"2030-01-01T00:00:00Z","windows":1}}'
+}
+exit 0
+`
+	for name, body := range map[string]string{"gh.ps1": gh, "codex.ps1": codex, "adapter.ps1": adapter} {
 		if err := os.WriteFile(filepath.Join(fixture, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -196,18 +215,50 @@ exit 0
 			git(project, "commit", "-m", "Introduce overlapping base fixture")
 			git(project, "push", "origin", "main")
 		}
-		runDir := filepath.Join(root, test.name)
-		if err := os.Mkdir(runDir, 0o700); err != nil {
-			t.Fatal(err)
+		input := Input{Version: 1, WorkflowRevision: sha, Repository: Repository{ID: "repo", FullName: "owner/repo"}, Target: target}
+		prepared := Prepared{Worktree: project, Workflow: filepath.Join(project, ".conductor", "workflows", test.name+".yaml")}
+		check := func(run, expected string) WorkflowResult {
+			t.Helper()
+			prepared.Directory = filepath.Join(root, "runs", run)
+			if err := os.MkdirAll(prepared.Directory, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			prepared.LogPath = filepath.Join(prepared.Directory, "workflow.log")
+			input.RunID = run
+			result := Run(ctx, prepared, input)
+			var response WorkflowResult
+			if err := json.Unmarshal([]byte(result.ResultJSON), &response); err != nil || response.Code != expected {
+				contents, _ := os.ReadFile(prepared.LogPath)
+				t.Fatalf("%s: %+v %v; log=%q", run, result, err, contents)
+			}
+			return response
 		}
-		log := filepath.Join(runDir, "workflow.log")
-		result := Run(ctx, Prepared{Directory: runDir, Worktree: project, Workflow: filepath.Join(project, ".conductor", "workflows", test.name+".yaml"), LogPath: log},
-			Input{Version: 1, RunID: "fixture", WorkflowRevision: sha, Repository: Repository{ID: "repo", FullName: "owner/repo"},
-				Target: target})
-		var response WorkflowResult
-		if err := json.Unmarshal([]byte(result.ResultJSON), &response); err != nil || response.Code != test.code {
-			contents, _ := os.ReadFile(log)
-			t.Fatalf("%s: %+v %v; log=%q", test.name, result, err, contents)
+		if test.name == "develop" || test.name == "pr-review" {
+			prepared.CodexAdapter = filepath.Join(fixture, "adapter.ps1")
+			input.CodexAutoResume, input.CodexProfile = true, "default"
+			waiting := check(test.name, "codex_usage_limit")
+			if waiting.CodexResume == nil || waiting.CodexResume.ID != "codex" {
+				t.Fatalf("missing Codex usage limit: %+v", waiting)
+			}
+			checkpoint, err := Checkpoint(root, test.name, waiting.CodexResume.CheckpointID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input.CheckpointPath = checkpoint
+			input.Trigger = Trigger{Kind: "codex_resume", OriginRunID: test.name, CheckpointID: waiting.CodexResume.CheckpointID}
+			if test.name == "pr-review" {
+				changed := filepath.Join(fixture, "changed-head")
+				if err := os.WriteFile(changed, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				check(test.name+"-changed", "checkpoint_changed")
+				if err := os.Remove(changed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(test.name+"-resumed", test.code)
+		} else {
+			check(test.name, test.code)
 		}
 	}
 	if contents := git(root, "--git-dir", remote, "show", "refs/heads/ariadflow/issue-123:implemented.txt"); contents != "resolved" {

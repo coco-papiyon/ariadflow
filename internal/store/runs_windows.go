@@ -13,6 +13,8 @@ type Completion struct {
 	Interrupted, TimedOut, NeedsConfirmation bool
 	Cancelled                                bool
 	Effects                                  *EffectPlan
+	CodexWait                                *WaitPlan
+	ResumeAttention                          string
 }
 
 func (s *Store) PrepareRun(ctx context.Context, id string, epoch int64, sha, logPath string) error {
@@ -66,6 +68,9 @@ func (s *Store) ReleaseBeforeLaunch(ctx context.Context, id, reason string) erro
 		reason, timestamp(time.Now().Add(time.Minute)), request); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, "UPDATE codex_waits SET state='queued' WHERE resume_request_id=? AND state='resumed'", request); err != nil {
+		return err
+	}
 	if err := audit(ctx, tx, "defer", repo, target, "", revision, request+": "+reason, timestamp(time.Now())); err != nil {
 		return err
 	}
@@ -99,6 +104,20 @@ func (s *Store) FinishRun(ctx context.Context, id string, result Completion, req
 	if result.Cancelled {
 		if _, err := tx.ExecContext(ctx, `UPDATE launch_requests SET state='cancelled',last_error=?
 			WHERE id=(SELECT request_id FROM runs WHERE id=?)`, result.Failure, id); err != nil {
+			return err
+		}
+	}
+	if result.CodexWait != nil {
+		if err := createWait(ctx, tx, id, repo, target, *result.CodexWait); err != nil {
+			return err
+		}
+	}
+	if result.ResumeAttention != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE codex_waits SET state='attention',reason=? WHERE state='resumed'
+			AND resume_request_id=(SELECT request_id FROM runs WHERE id=?)`, result.ResumeAttention, id); err != nil {
+			return err
+		}
+		if err := audit(ctx, tx, "codex_attention", repo, target, id, revision, result.ResumeAttention, now); err != nil {
 			return err
 		}
 	}
@@ -164,6 +183,9 @@ func (s *Store) CancelRequest(ctx context.Context, q Request, reason string) err
 		return err
 	}
 	if err := audit(ctx, tx, "cancel", repo, target, "", rev, reason, timestamp(time.Now())); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE codex_waits SET state='attention',reason=? WHERE resume_request_id=? AND state='queued'", reason, q.ID); err != nil {
 		return err
 	}
 	return tx.Commit()

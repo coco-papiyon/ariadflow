@@ -180,7 +180,7 @@ func launch(exe, dir string, args, env []string, job windows.Handle, files []*os
 }
 
 func environment(extra ...string) []string {
-	keys := []string{"APPDATA", "COMMONPROGRAMFILES", "COMSPEC", "HOME", "LOCALAPPDATA", "PATH", "PATHEXT",
+	keys := []string{"APPDATA", "CODEX_HOME", "COMMONPROGRAMFILES", "COMSPEC", "HOME", "LOCALAPPDATA", "PATH", "PATHEXT",
 		"PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "WINDIR"}
 	env := append([]string{}, extra...)
 	for _, key := range keys {

@@ -26,12 +26,14 @@ func main() {
 func command(ctx context.Context, args []string, output, diagnostics io.Writer) (result error) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "queue", "enqueue", "rerun", "cancel", "stop", "resolve", "approve", "effects", "retry-effects", "resolve-effects":
+		case "codex-turn":
+			return codexTurn(ctx, args[1:], output, diagnostics)
+		case "queue", "enqueue", "rerun", "cancel", "stop", "resolve", "approve", "effects", "retry-effects", "resolve-effects", "codex-usage", "resolve-codex":
 			return controlCommand(ctx, args, output, diagnostics)
 		}
 	}
 	if len(args) == 0 || (args[0] != "check-config" && args[0] != "run") {
-		return errors.New("usage: ariadflow check-config|run|queue|enqueue|rerun|cancel|stop|resolve|approve|effects|retry-effects|resolve-effects [-config poller.yaml]")
+		return errors.New("usage: ariadflow check-config|run|queue|enqueue|rerun|cancel|stop|resolve|approve|effects|retry-effects|resolve-effects|codex-usage|resolve-codex [-config poller.yaml]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
@@ -83,6 +85,8 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 	defer dispatch.Close()
 	effects := session.StartEffects(ctx)
 	defer effects.Close()
+	quota := session.StartQuota(ctx)
+	defer quota.Close()
 	step := func() {
 		if wakeups, err := session.PollWakeups(ctx); err != nil {
 			fmt.Fprintf(diagnostics, "poll wakeup: %v\n", err)
@@ -98,6 +102,9 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 		if err := effects.Step(); err != nil {
 			fmt.Fprintf(diagnostics, "effects: %v\n", err)
 		}
+		if err := quota.Step(session.Current(), time.Now()); err != nil {
+			fmt.Fprintf(diagnostics, "Codex usage: %v\n", err)
+		}
 	}
 	step()
 	ticker := time.NewTicker(time.Second)
@@ -106,6 +113,15 @@ func command(ctx context.Context, args []string, output, diagnostics io.Writer) 
 		select {
 		case <-ctx.Done():
 			return nil
+		case probe := <-quota.Results():
+			count, err := quota.Finish(session.Current(), probe)
+			if err != nil {
+				fmt.Fprintf(diagnostics, "Codex profile %s: %v\n", probe.Profile, err)
+			}
+			if count > 0 {
+				fmt.Fprintf(output, "Codex profile %s: %d resumes queued\n", probe.Profile, count)
+			}
+			step()
 		case effectErr := <-effects.Results():
 			effects.Finish(effectErr)
 			if effectErr != nil {

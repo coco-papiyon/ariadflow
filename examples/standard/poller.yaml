@@ -39,6 +39,7 @@ repositories:
       design:
         path: .conductor/workflows/design.yaml
         codex_profile: codex-development
+        codex_auto_resume: true
         on_result:
           - outcome: waiting
             code: design_review_requested
@@ -50,6 +51,7 @@ repositories:
       develop:
         path: .conductor/workflows/develop.yaml
         codex_profile: codex-development
+        codex_auto_resume: true
         on_result:
           - outcome: completed
             code: pr_created
@@ -68,6 +70,7 @@ repositories:
       pr_review:
         path: .conductor/workflows/pr-review.yaml
         codex_profile: codex-review
+        codex_auto_resume: true
         on_result:
           - outcome: completed
             code: changes_requested
@@ -93,6 +96,7 @@ repositories:
       pr_review_fix:
         path: .conductor/workflows/pr-review-fix.yaml
         codex_profile: codex-development
+        codex_auto_resume: true
         on_result:
           - outcome: completed
             code: fix_completed
@@ -118,6 +122,7 @@ repositories:
       pr_conflict_fix:
         path: .conductor/workflows/pr-conflict-fix.yaml
         codex_profile: codex-development
+        codex_auto_resume: true
         on_result:
           - outcome: completed
             code: conflict_resolved

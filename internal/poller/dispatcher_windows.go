@@ -2,8 +2,10 @@ package poller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,16 +34,17 @@ type Execution struct {
 
 // Dispatcher and its event loop have the same owner as Monitor.
 type Dispatcher struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	store     *store.Store
-	source    targetSource
-	prepare   func(context.Context, string, string, config.Repository, config.Workflow) (runner.Prepared, error)
-	run       func(context.Context, runner.Prepared, runner.Input) runner.Result
-	tasks     map[string]*task
-	done      chan Execution
-	work      sync.WaitGroup
-	nextPrune time.Time
+	ctx           context.Context
+	cancel        context.CancelFunc
+	store         *store.Store
+	source        targetSource
+	prepare       func(context.Context, string, string, config.Repository, config.Workflow) (runner.Prepared, error)
+	prepareResume func(context.Context, string, string, config.Repository, config.Workflow, string) (runner.Prepared, error)
+	run           func(context.Context, runner.Prepared, runner.Input) runner.Result
+	tasks         map[string]*task
+	done          chan Execution
+	work          sync.WaitGroup
+	nextPrune     time.Time
 }
 
 func (s *Session) StartDispatcher(ctx context.Context) (*Dispatcher, error) {
@@ -49,7 +52,7 @@ func (s *Session) StartDispatcher(ctx context.Context) (*Dispatcher, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	return &Dispatcher{ctx: ctx, cancel: cancel, store: s.store, source: github.New(), prepare: runner.Prepare, run: runner.Run,
+	return &Dispatcher{ctx: ctx, cancel: cancel, store: s.store, source: github.New(), prepare: runner.Prepare, prepareResume: runner.PrepareResume, run: runner.Run,
 		tasks: make(map[string]*task), done: make(chan Execution)}, nil
 }
 
@@ -129,6 +132,16 @@ func (d *Dispatcher) execute(ctx context.Context, snapshot *config.Snapshot, q s
 	event.RequestID = q.ID
 	repo, registered := repository(snapshot, q.Repository)
 	workflow, available := repo.Workflows[q.Workflow]
+	resume := q.Trigger == "codex_resume"
+	if resume && (!registered || !repo.Enabled || !available || !workflow.CodexAutoResume ||
+		workflow.Path != q.ResumePath || workflow.CodexProfile != q.ResumeProfile || q.OriginRun == "" || q.Number == 0) {
+		event.Err = d.store.CancelRequest(ctx, q, "saved Codex resume no longer matches the registered workflow")
+		return event
+	}
+	if resume && (workflow.CodexResumeMaxAttempts == nil || q.ResumeAttempt > *workflow.CodexResumeMaxAttempts) {
+		event.Err = d.store.CancelRequest(ctx, q, "automatic Codex resume attempt limit reached")
+		return event
+	}
 	var rule *config.Rule
 	if q.Trigger == config.OnMatch || q.Trigger == config.OnCreate {
 		rule = activeRule(repo, q)
@@ -141,7 +154,7 @@ func (d *Dispatcher) execute(ctx context.Context, snapshot *config.Snapshot, q s
 		event.Err = d.store.CancelRequest(ctx, q, "workflow is no longer registered")
 		return event
 	}
-	if q.Trigger != "manual" && rule == nil {
+	if q.Trigger != "manual" && !resume && rule == nil {
 		event.Err = d.store.DeferRequest(ctx, q, time.Minute, "this request type cannot be started")
 		return event
 	}
@@ -150,6 +163,10 @@ func (d *Dispatcher) execute(ctx context.Context, snapshot *config.Snapshot, q s
 		return event
 	}
 	target, match, err := d.source.Lookup(ctx, repo, q.TargetKind, q.Number, rule)
+	if resume && targetMissing(err) {
+		event.Err = d.store.CancelRequest(ctx, q, "GitHub target is no longer available")
+		return event
+	}
 	if err != nil || (rule != nil && match == monitor.Unknown) {
 		event.Err = d.deferLookup(q, err)
 		return event
@@ -161,6 +178,10 @@ func (d *Dispatcher) execute(ctx context.Context, snapshot *config.Snapshot, q s
 	scope, err := d.source.LockTarget(ctx, repo, target)
 	if err != nil || scope == "" {
 		event.Err = d.deferLookup(q, err)
+		return event
+	}
+	if resume && scope != q.ResumeScope {
+		event.Err = d.store.CancelRequest(ctx, q, "the corresponding Issue changed before Codex resume")
 		return event
 	}
 	id, err := d.store.Claim(ctx, q, snapshot.Revision, scope, snapshot.Config.ParallelRuns)
@@ -189,13 +210,56 @@ func (d *Dispatcher) execute(ctx context.Context, snapshot *config.Snapshot, q s
 		}
 		result = runner.Result{Failure: "stopped before launch", Interrupted: true}
 	}
+	if resume && result.ResultJSON == "" && result.Failure != "" && !result.NeedsConfirmation && result.ResumeAttention == "" {
+		result.ResumeAttention = result.Failure
+	}
+	var outcome runner.WorkflowResult
+	_ = json.Unmarshal([]byte(result.ResultJSON), &outcome)
+	wait := codexWaitPlan(snapshot.Config.DataDir, id, q, workflow, result, outcome)
+	if resume && outcome.Code == "checkpoint_changed" {
+		result.ResumeAttention = "the saved workflow checkpoint changed"
+		if outcome.Message != nil && *outcome.Message != "" {
+			result.ResumeAttention = *outcome.Message
+		}
+	}
 	effects := resultEffects(repo, workflow, q, rule, id, result.ResultJSON)
-	requestPoll := result.ResultJSON != "" && effects == nil
+	requestPoll := result.ResultJSON != "" && effects == nil && wait == nil && result.ResumeAttention == ""
 	event.Err = d.store.FinishRun(finishCtx, id, store.Completion{
 		ExitCode: result.ExitCode, ResultJSON: result.ResultJSON, Failure: result.Failure, Interrupted: result.Interrupted,
 		TimedOut: result.TimedOut, NeedsConfirmation: result.NeedsConfirmation, Cancelled: cancelled, Effects: effects,
+		CodexWait: wait, ResumeAttention: result.ResumeAttention,
 	}, requestPoll)
 	return event
+}
+
+func targetMissing(err error) bool {
+	var api *github.APIError
+	return errors.As(err, &api) && (api.Status == 404 || api.Status == 410)
+}
+
+func codexWaitPlan(dataDir, id string, q store.Request, workflow config.Workflow, result runner.Result, outcome runner.WorkflowResult) *store.WaitPlan {
+	if outcome.Outcome != "waiting" || outcome.Code != "codex_usage_limit" {
+		return nil
+	}
+	w := &store.WaitPlan{Number: q.Number, Path: workflow.Path, Revision: result.WorkflowRevision,
+		Profile: workflow.CodexProfile, Detected: time.Now()}
+	if workflow.CodexResumeMaxAttempts != nil {
+		w.Maximum = *workflow.CodexResumeMaxAttempts
+	}
+	if outcome.CodexResume != nil {
+		w.Limit, w.Checkpoint = outcome.CodexResume.Limit, outcome.CodexResume.CheckpointID
+	}
+	switch {
+	case !workflow.CodexAutoResume:
+		w.Attention = "automatic Codex resume is disabled"
+	case w.Profile == "" || w.Revision == "" || w.Limit.ID == "" || w.Limit.ResetAt.IsZero() || w.Limit.Windows < 1 || w.Limit.Windows > 3:
+		w.Attention = "the saved Codex resume metadata is incomplete"
+	default:
+		if _, err := runner.Checkpoint(dataDir, id, w.Checkpoint); err != nil {
+			w.Attention = err.Error()
+		}
+	}
+	return w
 }
 
 func (d *Dispatcher) deferLookup(q store.Request, cause error) error {
@@ -217,8 +281,23 @@ func (d *Dispatcher) deferLookup(q store.Request, cause error) error {
 
 func (d *Dispatcher) launch(ctx context.Context, snapshot *config.Snapshot, q store.Request, repo config.Repository,
 	workflow config.Workflow, rule *config.Rule, id, scope string) (result runner.Result, cancelled, retry bool) {
-	prepared, err := d.prepare(ctx, snapshot.Config.DataDir, id, repo, workflow)
+	resume := q.Trigger == "codex_resume"
+	var prepared runner.Prepared
+	var checkpoint string
+	var err error
+	if resume {
+		checkpoint, err = runner.Checkpoint(snapshot.Config.DataDir, q.OriginRun, q.Checkpoint)
+		if err != nil {
+			return resumeFailure(err.Error()), false, false
+		}
+		prepared, err = d.prepareResume(ctx, snapshot.Config.DataDir, id, repo, workflow, q.ResumeRevision)
+	} else {
+		prepared, err = d.prepare(ctx, snapshot.Config.DataDir, id, repo, workflow)
+	}
 	if err != nil {
+		if resume && ctx.Err() == nil {
+			return resumeFailure(err.Error()), false, false
+		}
 		return preflightFailure(ctx, err.Error()), false, false
 	}
 	defer func() {
@@ -228,15 +307,24 @@ func (d *Dispatcher) launch(ctx context.Context, snapshot *config.Snapshot, q st
 	}()
 	target, match, err := d.source.Lookup(ctx, repo, q.TargetKind, q.Number, rule)
 	if err != nil {
+		if resume && targetMissing(err) {
+			return resumeFailure("GitHub target disappeared before Codex resume"), true, false
+		}
 		return preflightFailure(ctx, "could not refresh the GitHub target before launch"), false, ctx.Err() == nil
 	}
 	if target.ID != q.TargetID || (rule != nil && match == monitor.NoMatch) {
+		if resume {
+			return resumeFailure("GitHub target changed before Codex resume"), true, false
+		}
 		return runner.Result{Failure: "GitHub target or rule changed before launch"}, true, false
 	}
 	if rule != nil && match == monitor.Unknown {
 		return runner.Result{Failure: "GitHub rule is unknown before launch"}, false, true
 	}
 	currentScope, err := d.source.LockTarget(ctx, repo, target)
+	if resume && err == nil && currentScope != scope {
+		return resumeFailure("the corresponding Issue changed before Codex resume"), true, false
+	}
 	if err != nil || currentScope != scope {
 		return preflightFailure(ctx, "the corresponding Issue could not be confirmed before launch"), false, ctx.Err() == nil
 	}
@@ -251,6 +339,7 @@ func (d *Dispatcher) launch(ctx context.Context, snapshot *config.Snapshot, q st
 		return runner.Result{Failure: "invalid saved request timestamp"}, false, false
 	}
 	trigger := runner.Trigger{Kind: q.Trigger, RuleID: q.Rule, RequestedAt: requested}
+	trigger.OriginRunID, trigger.CheckpointID = q.OriginRun, q.Checkpoint
 	if q.Detected != "" {
 		detected, err := time.Parse(time.RFC3339Nano, q.Detected)
 		if err != nil {
@@ -258,11 +347,22 @@ func (d *Dispatcher) launch(ctx context.Context, snapshot *config.Snapshot, q st
 		}
 		trigger.DetectedAt = &detected
 	}
-	return d.run(ctx, prepared, runner.Input{
+	prepared.CodexAdapter, err = os.Executable()
+	if err != nil {
+		return preflightFailure(ctx, "the Codex adapter executable path is unavailable"), false, false
+	}
+	result = d.run(ctx, prepared, runner.Input{
 		Version: 1, RunID: id, ConfigRevision: snapshot.Revision, WorkflowID: q.Workflow, WorkflowRevision: prepared.Revision,
-		CodexProfile: workflow.CodexProfile, Repository: runner.Repository{ID: repo.ID, FullName: repo.GitHub},
-		Target: runner.TargetFrom(target), Trigger: trigger,
-	}), false, false
+		CodexProfile: workflow.CodexProfile, CodexAutoResume: workflow.CodexAutoResume, CheckpointPath: checkpoint,
+		Repository: runner.Repository{ID: repo.ID, FullName: repo.GitHub},
+		Target:     runner.TargetFrom(target), Trigger: trigger,
+	})
+	result.WorkflowRevision = prepared.Revision
+	return result, false, false
+}
+
+func resumeFailure(reason string) runner.Result {
+	return runner.Result{Failure: reason, ResumeAttention: reason}
 }
 
 func preflightFailure(ctx context.Context, reason string) runner.Result {

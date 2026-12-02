@@ -274,7 +274,10 @@ func (s *Store) RetryEffects(ctx context.Context, id string, acceptCurrent bool)
 }
 
 func effectHolds(ctx context.Context, tx *sql.Tx, repository string) (map[string]bool, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT target_node_id FROM held_effect_targets WHERE repository_id=?", repository)
+	rows, err := tx.QueryContext(ctx, `SELECT target_node_id FROM held_effect_targets WHERE repository_id=?
+		UNION SELECT target_node_id FROM codex_waits WHERE repository_id=? AND state IN ('waiting','queued','attention')
+		UNION SELECT scope_node_id FROM codex_waits WHERE repository_id=? AND state IN ('waiting','queued','attention')`,
+		repository, repository, repository)
 	if err != nil {
 		return nil, err
 	}

@@ -51,6 +51,19 @@ PR の実行では、GitHub のクローズ参照から同じリポジトリ内�
 
 設計は `ariadflow/design-<Issue番号>` に公開し、Issue に設計コミットのリンクを記録する。開発は `ariadflow/issue-<Issue番号>` を使い、同じブランチの PR があれば再利用する。PRレビューは HEAD とベースに対応する記録を再利用し、CI と GitHub のマージ判定を確認する。修正の push は同じリポジトリに属する PR の HEAD ブランチを対象とする。
 
+## Codex の利用枠と再開
+
+ChatGPT ログインを使うワークフローで `codex_profile` と `codex_auto_resume: true` を設定する。Codex の通常の設定を使う場合は `codex_profile: default` を指定する。標準ワークフローは Poller 経由で Codex App Server を使い、リセット可能な利用枠を特定するとチェックポイントを `data_dir/runs/<実行ID>/checkpoints/` に保存する。
+
+Poller はプロファイル単位で利用枠を取得する。通常は5分間隔で、より早いリセット予定があればその時刻にも確認する。照会失敗時は5・10・20・最大30分の間隔で再試行する。待機は再起動後も残り、上限検出より新しい照会で同じ利用枠の回復を確認すると再投入する。自動再投入の上限は `codex_resume_max_attempts`（既定3回）。再開時は保存したワークフローの SHA と作業用 worktree を使い、PR の HEAD・ベースや検証済みの差分を照合する。
+
+```powershell
+.\ariadflow.exe codex-usage -config poller.yaml
+.\ariadflow.exe resolve-codex -config poller.yaml -id <待機した実行ID>
+```
+
+`codex-usage` は利用枠の取得時刻・次回照会予定と、待機・再投入・確認待ちの履歴を表示する。取得エラーがある場合は前回値とその時刻を表示する。`resolve-codex` は、チェックポイントと GitHub 上の成果物を運用者が確認した後に待機を解除する。現在の信頼済みワークフローから実行し直す場合は `rerun` を使う。
+
 ## 設計承認と結果反映
 
 設計を確認した Issue の承認を、稼働中の Poller に登録する。結果アクションは `outcome` と `code` の一致で選ばれ、承認と同じ更新処理を使う。Project を更新する認証には書き込み権限が必要。承認で別の認証を使う場合は `design_approval.auth_profile` を指定する。 [GitHub Projects の認証](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects#authentication)

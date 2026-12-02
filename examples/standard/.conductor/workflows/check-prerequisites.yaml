@@ -25,3 +25,4 @@ output:
   code: '{{ run.output.code }}'
   message: '{{ run.output.message }}'
   issue_node_ids: '{{ run.output.issue_node_ids | default([]) | tojson }}'
+  codex_resume: '{{ run.output.codex_resume | default(none) | tojson }}'

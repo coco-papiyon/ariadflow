@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/coco-papiyon/ariadflow/internal/codex"
 	"github.com/coco-papiyon/ariadflow/internal/config"
 	"github.com/coco-papiyon/ariadflow/internal/monitor"
 )
@@ -33,6 +35,7 @@ var (
 
 type Prepared struct {
 	Directory, Worktree, Workflow, Revision, LogPath string
+	CodexAdapter                                     string
 }
 
 type Input struct {
@@ -42,6 +45,8 @@ type Input struct {
 	WorkflowID       string     `json:"workflow_id"`
 	WorkflowRevision string     `json:"workflow_revision"`
 	CodexProfile     string     `json:"codex_profile,omitempty"`
+	CodexAutoResume  bool       `json:"codex_auto_resume,omitempty"`
+	CheckpointPath   string     `json:"checkpoint_path,omitempty"`
 	Repository       Repository `json:"repository"`
 	Target           Target     `json:"target"`
 	Trigger          Trigger    `json:"trigger"`
@@ -65,22 +70,26 @@ func TargetFrom(target monitor.Target) Target {
 }
 
 type Trigger struct {
-	Kind        string     `json:"kind"`
-	RuleID      string     `json:"rule_id,omitempty"`
-	DetectedAt  *time.Time `json:"detected_at,omitempty"`
-	RequestedAt time.Time  `json:"requested_at"`
+	Kind         string     `json:"kind"`
+	RuleID       string     `json:"rule_id,omitempty"`
+	DetectedAt   *time.Time `json:"detected_at,omitempty"`
+	RequestedAt  time.Time  `json:"requested_at"`
+	OriginRunID  string     `json:"origin_run_id,omitempty"`
+	CheckpointID string     `json:"checkpoint_id,omitempty"`
 }
 
 type WorkflowResult struct {
-	Version      int      `json:"version"`
-	Outcome      string   `json:"outcome"`
-	Code         string   `json:"code"`
-	Message      *string  `json:"message"`
-	IssueNodeIDs []string `json:"issue_node_ids,omitempty"`
-	CodexResume  *struct {
-		LimitID      string `json:"limit_id"`
-		CheckpointID string `json:"checkpoint_id"`
-	} `json:"codex_resume,omitempty"`
+	Version      int          `json:"version"`
+	Outcome      string       `json:"outcome"`
+	Code         string       `json:"code"`
+	Message      *string      `json:"message"`
+	IssueNodeIDs []string     `json:"issue_node_ids,omitempty"`
+	CodexResume  *CodexResume `json:"codex_resume,omitempty"`
+}
+
+type CodexResume struct {
+	codex.Limit
+	CheckpointID string `json:"checkpoint_id"`
 }
 
 type Result struct {
@@ -88,9 +97,22 @@ type Result struct {
 	ResultJSON                               string
 	Failure                                  string
 	Interrupted, TimedOut, NeedsConfirmation bool
+	WorkflowRevision                         string
+	ResumeAttention                          string
 }
 
 func Prepare(ctx context.Context, dataDir, runID string, repo config.Repository, workflow config.Workflow) (Prepared, error) {
+	return prepareAt(ctx, dataDir, runID, repo, workflow, "")
+}
+
+func PrepareResume(ctx context.Context, dataDir, runID string, repo config.Repository, workflow config.Workflow, revision string) (Prepared, error) {
+	if !validSHA.MatchString(revision) {
+		return Prepared{}, errors.New("saved workflow SHA is invalid")
+	}
+	return prepareAt(ctx, dataDir, runID, repo, workflow, revision)
+}
+
+func prepareAt(ctx context.Context, dataDir, runID string, repo config.Repository, workflow config.Workflow, pinned string) (Prepared, error) {
 	if !validRunID.MatchString(runID) {
 		return Prepared{}, errors.New("invalid generated run ID")
 	}
@@ -137,6 +159,13 @@ func Prepare(ctx context.Context, dataDir, runID string, repo config.Repository,
 	p.Revision, err = gitCommand(ctx, git, repo.Checkout, "rev-parse", "--verify", refDest+"^{commit}")
 	if err != nil || !validSHA.MatchString(p.Revision) {
 		return p, errors.New("trusted ref did not resolve to a commit")
+	}
+	if pinned != "" {
+		resolved, err := gitCommand(ctx, git, repo.Checkout, "rev-parse", "--verify", pinned+"^{commit}")
+		if err != nil || resolved != pinned {
+			return p, errors.New("saved workflow commit is unavailable")
+		}
+		p.Revision = pinned
 	}
 	if _, err := gitCommand(ctx, git, repo.Checkout, "worktree", "add", "--detach", p.Worktree, p.Revision); err != nil {
 		return p, fmt.Errorf("create trusted worktree: %w", err)
@@ -224,8 +253,11 @@ func Run(ctx context.Context, prepared Prepared, input Input) Result {
 	if err != nil {
 		return Result{Failure: "Conductor executable is unavailable"}
 	}
-	env := environment("PYTHONUTF8=1", "CONDUCTOR_NO_UPDATE_CHECK=1",
-		"CONDUCTOR_HOME="+filepath.Join(prepared.Directory, "conductor"))
+	extra := []string{"PYTHONUTF8=1", "CONDUCTOR_NO_UPDATE_CHECK=1", "CONDUCTOR_HOME=" + filepath.Join(prepared.Directory, "conductor")}
+	if prepared.CodexAdapter != "" {
+		extra = append(extra, "ARIADFLOW_EXECUTABLE="+prepared.CodexAdapter)
+	}
+	env := environment(extra...)
 	version, err := process(ctx, exe, prepared.Worktree, []string{"--version"}, env, 4096)
 	if ctx.Err() != nil {
 		return Result{Failure: ctx.Err().Error(), Interrupted: true, TimedOut: errors.Is(ctx.Err(), context.DeadlineExceeded)}
@@ -296,28 +328,62 @@ func classify(output processResult, runErr error) Result {
 
 func decodeWorkflowResult(data []byte) (WorkflowResult, error) {
 	// Conductor v0.1.47 renders templates as text for composite values.
-	// Accept a JSON array or a JSON-encoded array and persist one representation.
+	// Accept structured fields directly or as JSON-encoded strings.
 	var wire struct {
 		WorkflowResult
 		IssueIDs json.RawMessage `json:"issue_node_ids"`
+		Resume   json.RawMessage `json:"codex_resume"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return WorkflowResult{}, err
 	}
-	if len(wire.IssueIDs) > 0 {
-		body := []byte(wire.IssueIDs)
-		if body[0] == '"' {
-			var encoded string
-			if err := json.Unmarshal(body, &encoded); err != nil {
-				return WorkflowResult{}, err
-			}
-			body = []byte(encoded)
-		}
-		if err := json.Unmarshal(body, &wire.WorkflowResult.IssueNodeIDs); err != nil {
-			return WorkflowResult{}, err
-		}
+	if err := decodeStructuredValue(wire.IssueIDs, &wire.WorkflowResult.IssueNodeIDs); err != nil {
+		return WorkflowResult{}, err
+	}
+	if err := decodeStructuredValue(wire.Resume, &wire.WorkflowResult.CodexResume); err != nil {
+		return WorkflowResult{}, err
 	}
 	return wire.WorkflowResult, nil
+}
+
+func decodeStructuredValue(body json.RawMessage, out any) error {
+	if len(body) == 0 {
+		return nil
+	}
+	if body[0] == '"' {
+		var encoded string
+		if err := json.Unmarshal(body, &encoded); err != nil {
+			return err
+		}
+		body = []byte(encoded)
+	}
+	return json.Unmarshal(body, out)
+}
+
+func Checkpoint(dataDir, runID, checkpoint string) (string, error) {
+	if !validRunID.MatchString(runID) || !validRunID.MatchString(checkpoint) {
+		return "", errors.New("invalid Codex checkpoint ID")
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	relative := filepath.Join("runs", runID, "checkpoints", checkpoint+".json")
+	f, err := root.Open(relative)
+	if err != nil {
+		return "", errors.New("saved Codex checkpoint is unavailable")
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() == 0 || stat.Size() > logLimit {
+		return "", errors.New("saved Codex checkpoint is invalid")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, logLimit+1))
+	if err != nil || len(data) > logLimit || !json.Valid(data) || !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		return "", errors.New("saved Codex checkpoint is invalid")
+	}
+	return filepath.Join(dataDir, relative), nil
 }
 
 func PruneLogs(dataDir string, now time.Time, keep map[string]bool) {
